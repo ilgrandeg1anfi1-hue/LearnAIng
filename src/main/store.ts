@@ -1,9 +1,29 @@
 // SQLite storage (main process only). The renderer reaches it exclusively through the IPC handlers in index.ts.
 import { DatabaseSync } from 'node:sqlite'
+import type { Discovered, Kind } from './providers'
+import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
-export type Chat = { id: number; title: string; created_at: number; updated_at: number }
+/** `model_id`: model chosen by hand for this chat; null = automatic (router). */
+export type Chat = { id: number; title: string; created_at: number; updated_at: number; model_id: number | null }
 export type Role = 'user' | 'assistant'
 export type Message = { id: number; chat_id: number; role: Role; content: string; created_at: number }
+/** What the renderer may see of a provider: whether a key exists, never the key. */
+export type Provider = { id: number; name: string; kind: Kind; base_url: string; has_key: boolean; local: boolean }
+/**
+ * Registry entry: a provider's model with its metadata (null = unknown).
+ * Last check: `checked_at` null = never checked; `check_error` null = it answered, else why it did not.
+ */
+export type Model = ModelMeta & {
+  id: number
+  provider_id: number
+  provider: string
+  kind: Kind
+  base_url: string
+  name: string
+  local: boolean
+  checked_at: number | null
+  check_error: string | null
+}
 
 /** Append-only: never edit a shipped migration, add a new one. Index + 1 = PRAGMA user_version. */
 export const migrations = [
@@ -21,7 +41,33 @@ export const migrations = [
      created_at INTEGER NOT NULL
    );
    CREATE INDEX messages_by_chat ON messages(chat_id, id);
-   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`
+   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  // Keys live in their own table so no query on providers can return them by accident.
+  // A provider's endpoint never changes (delete and re-add): a stored key cannot be redirected to another host.
+  `CREATE TABLE providers (
+     id INTEGER PRIMARY KEY,
+     name TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('openai-compatible', 'anthropic')),
+     base_url TEXT NOT NULL
+   );
+   CREATE TABLE provider_keys (
+     provider_id INTEGER PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
+     key BLOB NOT NULL
+   );
+   CREATE TABLE models (
+     id INTEGER PRIMARY KEY,
+     provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     enabled INTEGER NOT NULL DEFAULT 0,
+     context INTEGER,
+     cost_in REAL,
+     cost_out REAL,
+     json INTEGER NOT NULL DEFAULT 1,
+     UNIQUE (provider_id, name)
+   );
+   ALTER TABLE chats ADD COLUMN model_id INTEGER REFERENCES models(id) ON DELETE SET NULL;`,
+  `ALTER TABLE models ADD COLUMN checked_at INTEGER;
+   ALTER TABLE models ADD COLUMN check_error TEXT;`
 ]
 
 /** Applies pending migrations, each in its own transaction together with the version bump. */
@@ -99,4 +145,93 @@ export function getSettings(db: DatabaseSync): Record<string, string> {
 
 export function setSetting(db: DatabaseSync, key: string, value: string): void {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+}
+
+export function getChat(db: DatabaseSync, id: number): Chat | undefined {
+  return db.prepare('SELECT * FROM chats WHERE id = ?').get(id) as Chat | undefined
+}
+
+export function setChatModel(db: DatabaseSync, chatId: number, modelId: number | null): void {
+  db.prepare('UPDATE chats SET model_id = ? WHERE id = ?').run(modelId, chatId)
+}
+
+type ProviderRow = Omit<Provider, 'has_key' | 'local'> & { has_key: number }
+const toProvider = ({ has_key, ...p }: ProviderRow): Provider => ({ ...p, has_key: has_key === 1, local: isLocalUrl(p.base_url) })
+
+export function listProviders(db: DatabaseSync): Provider[] {
+  const rows = db
+    .prepare('SELECT p.*, EXISTS (SELECT 1 FROM provider_keys k WHERE k.provider_id = p.id) AS has_key FROM providers p ORDER BY p.id')
+    .all() as ProviderRow[]
+  return rows.map(toProvider)
+}
+
+export function createProvider(db: DatabaseSync, { name, kind, base_url }: ProviderInput): Provider {
+  const row = db.prepare('INSERT INTO providers (name, kind, base_url) VALUES (?, ?, ?) RETURNING *, 0 AS has_key').get(name, kind, base_url)
+  return toProvider(row as ProviderRow)
+}
+
+/** Its key and models go with it; chats that used one of its models fall back to automatic. */
+export function deleteProvider(db: DatabaseSync, id: number): void {
+  db.prepare('DELETE FROM providers WHERE id = ?').run(id)
+}
+
+/** Encrypted key (safeStorage) or null to remove it. */
+export function setProviderKey(db: DatabaseSync, providerId: number, encrypted: Uint8Array | null): void {
+  if (encrypted === null) db.prepare('DELETE FROM provider_keys WHERE provider_id = ?').run(providerId)
+  else db.prepare('INSERT INTO provider_keys (provider_id, key) VALUES (?, ?) ON CONFLICT(provider_id) DO UPDATE SET key = excluded.key').run(providerId, encrypted)
+}
+
+export function getProviderKey(db: DatabaseSync, providerId: number): Uint8Array | undefined {
+  return (db.prepare('SELECT key FROM provider_keys WHERE provider_id = ?').get(providerId) as { key: Uint8Array } | undefined)?.key
+}
+
+type ModelRow = Omit<Model, 'enabled' | 'json' | 'local'> & { enabled: number; json: number }
+
+export function listModels(db: DatabaseSync): Model[] {
+  const rows = db
+    .prepare(
+      `SELECT m.*, p.name AS provider, p.kind, p.base_url FROM models m JOIN providers p ON p.id = m.provider_id
+       ORDER BY p.id, m.name`
+    )
+    .all() as ModelRow[]
+  return rows.map((m) => ({ ...m, enabled: m.enabled === 1, json: m.json === 1, local: isLocalUrl(m.base_url) }))
+}
+
+/**
+ * Makes the registry match a fresh listing: new models are added disabled with what the listing knew,
+ * known ones keep the user's edits, models no longer listed are removed.
+ */
+export function syncModels(db: DatabaseSync, providerId: number, found: Discovered[]): void {
+  db.exec('BEGIN')
+  try {
+    db.prepare('DELETE FROM models WHERE provider_id = ? AND name NOT IN (SELECT value FROM json_each(?))').run(
+      providerId,
+      JSON.stringify(found.map((m) => m.name))
+    )
+    const insert = db.prepare(
+      `INSERT INTO models (provider_id, name, context, cost_in, cost_out, json) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (provider_id, name) DO NOTHING`
+    )
+    for (const m of found) insert.run(providerId, m.name, m.context ?? null, m.costIn ?? null, m.costOut ?? null, m.json === false ? 0 : 1)
+    db.exec('COMMIT')
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+}
+
+export function updateModel(db: DatabaseSync, id: number, m: ModelMeta): void {
+  db.prepare('UPDATE models SET enabled = ?, context = ?, cost_in = ?, cost_out = ?, json = ? WHERE id = ?').run(
+    m.enabled ? 1 : 0,
+    m.context,
+    m.cost_in,
+    m.cost_out,
+    m.json ? 1 : 0,
+    id
+  )
+}
+
+/** Records whether the model just answered (`error` null) or failed, and when. */
+export function setModelCheck(db: DatabaseSync, id: number, error: string | null): void {
+  db.prepare('UPDATE models SET checked_at = ?, check_error = ? WHERE id = ?').run(Date.now(), error, id)
 }

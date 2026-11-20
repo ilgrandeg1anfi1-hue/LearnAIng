@@ -1,10 +1,15 @@
 import { _electron as electron, expect, test, type Page } from '@playwright/test'
 import it from '../src/shared/locales/it.json'
 import en from '../src/shared/locales/en.json'
+import { addMockProvider, startMockProvider } from './mock-provider'
 
 // Any uncaught renderer error fails the test (React unmounts the whole UI on one).
 const pageErrors: Error[] = []
 test.afterEach(() => expect(pageErrors.splice(0)).toEqual([]))
+
+let mock: Awaited<ReturnType<typeof startMockProvider>>
+test.beforeAll(async () => (mock = await startMockProvider()))
+test.afterAll(() => mock.close())
 
 // Data dir inside the test's output folder (Playwright clears it on every run).
 // --lang fixes the default UI language whatever the OS locale.
@@ -23,6 +28,7 @@ test('a chat survives a restart and can be continued, renamed and deleted', asyn
   let { app, win } = await launch(dir)
 
   await expect(history(win).getByText(it['chat.none'])).toBeVisible()
+  await addMockProvider(win, mock.url)
   const box = win.getByRole('textbox', { name: it['composer.label'] })
   await box.fill('Che cos’è la fotosintesi?\nSeconda riga')
   await box.press('Enter')
@@ -46,6 +52,7 @@ test('a chat survives a restart and can be continued, renamed and deleted', asyn
   await win.getByRole('textbox', { name: it['composer.label'] }).fill('E la respirazione?')
   await win.getByRole('button', { name: it['composer.send'] }).click()
   await expect(win.getByRole('article')).toHaveCount(4)
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0) // saved, not just streaming
   // Continuing does not create a second chat.
   await expect(history(win).getByRole('listitem')).toHaveCount(1)
 
@@ -71,10 +78,23 @@ test('a chat survives a restart and can be continued, renamed and deleted', asyn
   expect(await themeSource()).toBe('dark')
   await expect(win.getByRole('navigation', { name: en['chat.history'] }).getByText('Biologia')).toBeVisible()
 
-  // Delete asks for confirmation.
-  win.once('dialog', (d) => d.accept())
-  await win.getByRole('button', { name: en['chat.delete'] }).click()
+  // Delete asks for confirmation inline: Cancel (focused) and Esc keep the chat.
+  const nav = win.getByRole('navigation', { name: en['chat.history'] })
+  await nav.getByRole('button', { name: en['chat.delete'] }).click()
+  const confirm = nav.getByRole('group', { name: `${en['chat.deleteAsk']} Biologia` })
+  await expect(confirm.getByRole('button', { name: en['common.cancel'] })).toBeFocused()
+  await confirm.getByRole('button', { name: en['common.cancel'] }).click()
+  await expect(nav.getByText('Biologia')).toBeVisible()
+  await nav.getByRole('button', { name: en['chat.delete'] }).click()
+  await win.keyboard.press('Escape')
+  await expect(confirm).toBeHidden()
+  await nav.getByRole('button', { name: en['chat.delete'] }).click()
+  await confirm.getByRole('button', { name: en['chat.deleteYes'] }).click()
   await expect(win.getByText(en['chat.none'])).toBeVisible()
+  // Text fields still take focus and typing afterwards (a native confirm() broke this).
+  await win.getByRole('textbox', { name: en['composer.label'] }).click()
+  await win.keyboard.type('ok')
+  await expect(win.getByRole('textbox', { name: en['composer.label'] })).toHaveValue('ok')
   await app.close()
 
   ;({ app, win } = await launch(dir))
@@ -84,6 +104,7 @@ test('a chat survives a restart and can be continued, renamed and deleted', asyn
 
 test('model output is rendered as sanitized markdown', async () => {
   const { app, win } = await launch(test.info().outputPath('data'))
+  await addMockProvider(win, mock.url)
   const box = win.getByRole('textbox', { name: it['composer.label'] })
   await box.fill('**forte** [link](https://example.com) <img src=x onerror="window.__xss=1"> <script>window.__xss=1</script>')
   await box.press('Enter')

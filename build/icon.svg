@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Source of the app icon and Store tiles: after editing run `npx electron scripts/render-icons.mjs`. -->
+  <defs>
+    <linearGradient id="plate-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3a3d"/>
+      <stop offset="1" stop-color="#1c1c1e"/>
+    </linearGradient>
+    <linearGradient id="vane-fill" x1="0" y1="-460" x2="0" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d1d1d6"/>
+    </linearGradient>
+    <path id="vane" d="M14 -460 C90 -420 146 -320 148 -190 C149 -120 138 -64 120 -20 L70 40 L110 20 C88 110 52 170 6 230 C-36 180 -64 110 -80 30 L-40 60 L-88 -10 C-100 -110 -90 -250 -50 -360 C-30 -410 -8 -440 14 -460 Z"/>
+    <clipPath id="vane-clip"><use href="#vane"/></clipPath>
+    <filter id="lift" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <g id="plate">
+    <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#plate-fill)"/>
+    <rect x="34" y="34" width="956" height="956" rx="218" fill="none" stroke="#fff" stroke-opacity="0.08" stroke-width="4"/>
+  </g>
+  <g transform="translate(524 500) rotate(40)" filter="url(#lift)">
+    <use href="#vane" fill="url(#vane-fill)"/>
+    <!-- the leading half sits in shade, giving the vane its fold -->
+    <path d="M-300 -500 L12 -440 L4 240 L-300 240 Z" fill="#000" fill-opacity="0.1" clip-path="url(#vane-clip)"/>
+    <path d="M-6 226 L12 -420 L6 226 Z" fill="#1c1c1e" fill-opacity="0.4"/>
+    <path d="M-12 222 L12 222 L9 360 L-9 360 Z" fill="#d1d1d6"/>
+    <!-- the nib is dipped in the app's ink blue -->
+    <path d="M-9 360 L9 360 L0 476 Z" fill="#2f7cf6"/>
+  </g>
+</svg>

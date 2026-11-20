@@ -6,18 +6,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   addMessage,
   createChat,
+  createProvider,
   deleteChat,
+  deleteProvider,
+  getChat,
+  getProviderKey,
   getSettings,
   listChats,
   listMessages,
+  listModels,
+  listProviders,
   migrate,
   migrations,
   openDb,
   renameChat,
-  setSetting
+  setChatModel,
+  setProviderKey,
+  setSetting,
+  syncModels,
+  updateModel
 } from './store'
 
 const version = (db: DatabaseSync) => Number(db.prepare('PRAGMA user_version').get()?.user_version)
+const createChatV1 = (db: DatabaseSync) =>
+  Number(db.prepare("INSERT INTO chats (title, created_at, updated_at) VALUES ('old', 1, 1) RETURNING id").get()?.id)
 const tables = (db: DatabaseSync) =>
   (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((r) => r.name)
 
@@ -26,7 +38,15 @@ describe('migrations', () => {
     const db = new DatabaseSync(':memory:')
     migrate(db)
     expect(version(db)).toBe(migrations.length)
-    expect(tables(db)).toEqual(['chats', 'messages', 'settings'])
+    expect(tables(db)).toEqual(['chats', 'messages', 'models', 'provider_keys', 'providers', 'settings'])
+  })
+
+  it('upgrade a version 1 database keeping its chats', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db, migrations.slice(0, 1))
+    const chat = createChatV1(db)
+    migrate(db)
+    expect(getChat(db, chat)).toMatchObject({ title: 'old', model_id: null })
   })
 
   it('are idempotent and keep data', () => {
@@ -124,5 +144,69 @@ describe('repository', () => {
     setSetting(db, 'theme', 'light')
     setSetting(db, 'language', 'en')
     expect(getSettings(db)).toEqual({ theme: 'light', language: 'en' })
+  })
+})
+
+describe('providers and models', () => {
+  let db: DatabaseSync
+  beforeEach(() => {
+    db = new DatabaseSync(':memory:')
+    migrate(db)
+  })
+  const cloud = { name: 'Cloud', kind: 'anthropic', base_url: 'https://api.example.com/v1' } as const
+  const local = { name: 'Local', kind: 'openai-compatible', base_url: 'http://127.0.0.1:11434/v1' } as const
+  const secret = new Uint8Array([1, 2, 3, 250])
+
+  it('lists providers with key status and locality, never the key', () => {
+    const p = createProvider(db, cloud)
+    createProvider(db, local)
+    expect(p).toEqual({ id: p.id, ...cloud, has_key: false, local: false })
+    setProviderKey(db, p.id, secret)
+    expect(getProviderKey(db, p.id)).toEqual(secret)
+    const listed = listProviders(db)
+    expect(listed.map((x) => [x.name, x.has_key, x.local])).toEqual([
+      ['Cloud', true, false],
+      ['Local', false, true]
+    ])
+    expect(JSON.stringify(listed)).not.toContain('250')
+    expect(Object.keys(listed[0]).sort()).toEqual(['base_url', 'has_key', 'id', 'kind', 'local', 'name'])
+    setProviderKey(db, p.id, null)
+    expect(getProviderKey(db, p.id)).toBeUndefined()
+    expect(listProviders(db)[0].has_key).toBe(false)
+  })
+
+  it('syncs models: new ones disabled with listing metadata, edits kept, vanished ones removed', () => {
+    const p = createProvider(db, cloud)
+    syncModels(db, p.id, [{ name: 'a', context: 1000 }, { name: 'b', costIn: 1, costOut: 2, json: false }, { name: 'gone' }])
+    const a = listModels(db).find((m) => m.name === 'a')!
+    expect(a).toMatchObject({ provider: 'Cloud', kind: 'anthropic', enabled: false, context: 1000, cost_in: null, json: true, local: false })
+    expect(listModels(db).find((m) => m.name === 'b')).toMatchObject({ cost_in: 1, cost_out: 2, json: false })
+
+    updateModel(db, a.id, { enabled: true, context: 2000, cost_in: 3, cost_out: 4, json: false })
+    syncModels(db, p.id, [{ name: 'a', context: 9999 }, { name: 'b' }, { name: 'new' }])
+    expect(listModels(db).map((m) => m.name)).toEqual(['a', 'b', 'new'])
+    expect(listModels(db)[0]).toMatchObject({ id: a.id, enabled: true, context: 2000, cost_in: 3, cost_out: 4, json: false })
+  })
+
+  it('deleting a provider removes its key and models and sends its chats back to automatic', () => {
+    const p = createProvider(db, cloud)
+    const other = createProvider(db, local)
+    setProviderKey(db, p.id, secret)
+    syncModels(db, p.id, [{ name: 'a' }])
+    syncModels(db, other.id, [{ name: 'b' }])
+    const chat = createChat(db, 'c')
+    setChatModel(db, chat.id, listModels(db)[0].id)
+    expect(getChat(db, chat.id)?.model_id).toBe(listModels(db)[0].id)
+
+    deleteProvider(db, p.id)
+    expect(getProviderKey(db, p.id)).toBeUndefined()
+    expect(db.prepare('SELECT count(*) AS n FROM provider_keys').get()?.n).toBe(0)
+    expect(listModels(db).map((m) => m.name)).toEqual(['b'])
+    expect(getChat(db, chat.id)?.model_id).toBeNull()
+  })
+
+  it('rejects a chat model that does not exist', () => {
+    const chat = createChat(db, 'c')
+    expect(() => setChatModel(db, chat.id, 999)).toThrow()
   })
 })

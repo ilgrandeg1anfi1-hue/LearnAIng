@@ -1,0 +1,73 @@
+import { expect, type Page } from '@playwright/test'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import it from '../src/shared/locales/it.json'
+
+/**
+ * OpenAI-compatible fake on 127.0.0.1. Lists three models and streams back "**echo**" + the last message.
+ * Message triggers: FAIL → 401 that echoes the key back; SLOW → one delta, then waits forever;
+ * SILENT → headers, then nothing; FALLBACK → 503 from mock-big only. mock-broken always fails.
+ */
+export async function startMockProvider() {
+  const requests: { authorization?: string; model?: string }[] = []
+  const server = createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      requests.push({ authorization: req.headers.authorization })
+      res.end(JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-big' }, { id: 'mock-broken' }] }))
+      return
+    }
+    let body = ''
+    req.on('data', (d) => (body += d))
+    req.on('end', () => {
+      const { model, messages } = JSON.parse(body) as { model: string; messages: { content: string }[] }
+      requests.push({ authorization: req.headers.authorization, model })
+      const last = messages.at(-1)!.content
+      if (last.includes('FAIL')) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: `Incorrect API key provided: ${req.headers.authorization?.slice(7)}` } }))
+        return
+      }
+      if (model === 'mock-broken' || (model === 'mock-big' && last.includes('FALLBACK'))) {
+        res.writeHead(model === 'mock-broken' ? 500 : 503, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: `${model} upstream exploded` } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (last.includes('SILENT')) return
+      const send = (content: string) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+      send('**echo**\n\n')
+      if (last.includes('SLOW')) return send('partial')
+      send(last)
+      res.end('data: [DONE]\n\n')
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    requests,
+    close: () => {
+      server.closeAllConnections()
+      return new Promise((resolve) => server.close(resolve))
+    }
+  }
+}
+
+/** The settings row of one model. */
+export const modelRow = (win: Page, name: string) =>
+  win.getByRole('row').filter({ has: win.getByRole('rowheader', { name, exact: true }) })
+
+/** Adds the fake through the settings UI (Italian), enables `mock-model`, waits for its check and returns to the chat. */
+export async function addMockProvider(win: Page, url: string, key?: string) {
+  await win.getByRole('button', { name: it['settings.open'], exact: true }).click()
+  const form = win.getByRole('form', { name: it['provider.add'] })
+  await form.getByLabel(it['provider.preset']).selectOption({ label: it['provider.custom'] })
+  await form.getByLabel(it['provider.name']).fill('Mock')
+  await form.getByLabel(it['provider.endpoint']).fill(url)
+  if (key) await form.getByLabel(it['provider.keyOptional']).fill(key)
+  await form.getByRole('button', { name: it['provider.add'] }).click()
+  const enable = win.getByRole('article', { name: 'Mock' }).getByRole('checkbox', { name: `${it['models.enabled']}: mock-model` })
+  await enable.click() // not check(): the box turns checked only after main confirms
+  await expect(enable).toBeChecked()
+  await expect(modelRow(win, 'mock-model').getByText(it['models.ok'], { exact: true })).toBeVisible() // enabling runs the check
+  await win.getByRole('button', { name: it['settings.back'] }).click()
+}

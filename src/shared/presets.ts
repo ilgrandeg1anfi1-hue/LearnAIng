@@ -1,0 +1,11 @@
+import type { Kind } from '../main/providers'
+
+/** Known services: the settings form pre-fills from these; local ones are probed by "find local servers". */
+export const presets: { name: string; kind: Kind; base_url: string; local?: true }[] = [
+  { name: 'OpenAI', kind: 'openai-compatible', base_url: 'https://api.openai.com/v1' },
+  { name: 'Anthropic', kind: 'anthropic', base_url: 'https://api.anthropic.com/v1' },
+  { name: 'OpenRouter', kind: 'openai-compatible', base_url: 'https://openrouter.ai/api/v1' },
+  // 127.0.0.1, not localhost: these servers listen on IPv4 only.
+  { name: 'Ollama', kind: 'openai-compatible', base_url: 'http://127.0.0.1:11434/v1', local: true },
+  { name: 'LM Studio', kind: 'openai-compatible', base_url: 'http://127.0.0.1:1234/v1', local: true }
+]

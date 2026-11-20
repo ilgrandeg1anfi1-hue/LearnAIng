@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest'
+import { ranked, route, type Routable } from './router'
+
+const model = (name: string, m: Partial<Routable> = {}): Routable & { name: string } => ({
+  name,
+  enabled: true,
+  local: false,
+  context: null,
+  cost_in: null,
+  cost_out: null,
+  json: true,
+  checked_at: null,
+  check_error: null,
+  ...m
+})
+
+const local = model('llama-local', { local: true, context: 8192 })
+const cheapCloud = model('mini', { cost_in: 0.1, cost_out: 0.4, context: 128_000 })
+const bigCloud = model('flagship', { cost_in: 5, cost_out: 25, context: 1_000_000, json: false })
+const unknownCloud = model('mystery')
+
+describe('route', () => {
+  it('chat prefers cloud, then the highest price', () => {
+    expect(route([local, cheapCloud, bigCloud, unknownCloud], 'chat')?.name).toBe('flagship')
+    expect(route([local, unknownCloud, cheapCloud], 'chat')?.name).toBe('mini')
+    expect(route([local], 'chat')?.name).toBe('llama-local')
+  })
+
+  it('extract needs JSON and prefers the cheapest, local first, unknown prices last', () => {
+    expect(route([unknownCloud, bigCloud, cheapCloud, local], 'extract')?.name).toBe('llama-local')
+    expect(route([unknownCloud, bigCloud, cheapCloud], 'extract')?.name).toBe('mini')
+    expect(route([bigCloud], 'extract')).toBeUndefined()
+  })
+
+  it('synthesize excludes contexts known to be too small, keeps unknown ones', () => {
+    expect(route([local], 'synthesize')).toBeUndefined()
+    expect(route([local, unknownCloud], 'synthesize')?.name).toBe('mystery')
+  })
+
+  it('ignores disabled models and breaks ties by registry order and context', () => {
+    expect(route([{ ...bigCloud, enabled: false }, cheapCloud], 'chat')?.name).toBe('mini')
+    expect(route([model('a'), model('b')], 'chat')?.name).toBe('a')
+    expect(route([model('a', { context: 8000 }), model('b', { context: 200_000 })], 'chat')?.name).toBe('b')
+    expect(route([], 'chat')).toBeUndefined()
+  })
+
+  it('skips models that failed their last check and puts working ones before unchecked ones', () => {
+    const failed = { ...bigCloud, checked_at: 1, check_error: 'HTTP 503' }
+    const working = { ...local, checked_at: 1 }
+    expect(route([failed, cheapCloud], 'chat')?.name).toBe('mini')
+    expect(ranked([bigCloud, cheapCloud, working, failed], 'chat').map((m) => m.name)).toEqual(['llama-local', 'flagship', 'mini'])
+    expect(route([failed], 'chat')).toBeUndefined()
+  })
+
+  it('does not reorder the caller array', () => {
+    const list = [local, bigCloud]
+    route(list, 'chat')
+    expect(list).toEqual([local, bigCloud])
+  })
+})

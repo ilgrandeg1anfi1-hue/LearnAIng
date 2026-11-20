@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { Chat, Message, Settings } from '../../preload'
+import type { Chat, Message, Model, Settings } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
+import { route } from '../../shared/router'
 import { renderMarkdown } from './markdown'
+import SettingsView from './Settings'
+import icon from '../../../build/icon.svg'
 
 type Prefs = Required<Settings>
 const themes = ['system', 'light', 'dark'] as const
@@ -10,7 +13,8 @@ const languages = { it: 'Italiano', en: 'English' } as const
 
 /** Sidebar title for a new chat: first line of the first message, cut on code points. */
 const titleOf = (text: string) => [...text.split('\n')[0].trim()].slice(0, 80).join('')
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+// Electron wraps errors from main as "Error invoking remote method '<channel>': Error: <message>".
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']*': (\w*Error: )?/, '')
 
 export default function App() {
   const [version, setVersion] = useState('')
@@ -21,7 +25,15 @@ export default function App() {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [editing, setEditing] = useState<{ id: number; title: string } | null>(null)
+  /** Chat whose deletion is being confirmed. */
+  const [deleting, setDeleting] = useState<number | null>(null)
   const [error, setError] = useState('')
+  const [models, setModels] = useState<Model[]>([])
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  /** Model picked by hand for the open chat (or the next new one); null = automatic. */
+  const [modelId, setModelId] = useState<number | null>(null)
+  /** Exchange being generated, shown live until both messages are saved. */
+  const [pending, setPending] = useState<{ chatId: number; question: string; answer: string } | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const end = useRef<HTMLDivElement>(null)
 
@@ -34,6 +46,16 @@ export default function App() {
     window.api.listChats().then(setChats, onError)
   }, [])
 
+  // Settings may have changed the registry: reload it whenever the chat view comes back (and at startup).
+  useEffect(() => {
+    if (!settingsOpen) window.api.listModels().then(setModels, (e: unknown) => setError(errorText(e)))
+  }, [settingsOpen])
+
+  useEffect(
+    () => window.api.onDelta((chatId, text) => setPending((p) => (p?.chatId === chatId ? { ...p, answer: p.answer + text } : p))),
+    []
+  )
+
   useEffect(() => {
     if (prefs) document.documentElement.lang = prefs.language
   }, [prefs])
@@ -41,14 +63,22 @@ export default function App() {
   // Block body: in recent Chromium scrollIntoView returns a Promise, which React would call as cleanup.
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
-  }, [messages])
+  }, [messages, pending])
 
   if (!prefs) return null
   const t = (key: Key, vars?: Record<string, string>) => translate(prefs.language, key, vars)
+  const enabled = models.filter((m) => m.enabled)
+  const auto = route(enabled, 'chat')
+  /** The model the next message goes to: the one picked by hand, else the automatic choice. */
+  const ready = enabled.find((m) => m.id === modelId) ?? auto
+  const live = pending?.chatId === currentId ? pending : null
 
   async function openChat(id: number | null) {
     setEditing(null)
+    setDeleting(null)
+    setSettingsOpen(false)
     setCurrentId(id)
+    setModelId(chats.find((c) => c.id === id)?.model_id ?? null)
     try {
       setMessages(id === null ? [] : await window.api.listMessages(id))
     } catch (e) {
@@ -59,22 +89,45 @@ export default function App() {
 
   async function send() {
     const text = draft.trim()
-    if (!text || sending) return
+    if (!text || sending || !ready) return
     setSending(true)
+    setDraft('')
     try {
       let id = currentId
       if (id === null) {
         id = (await window.api.createChat(titleOf(text))).id
         setCurrentId(id)
+        if (modelId !== null) await window.api.setChatModel(id, modelId)
       }
+      setPending({ chatId: id, question: text, answer: '' })
       const pair = await window.api.sendMessage(id, text)
-      setMessages((m) => [...m, ...pair])
-      setDraft('') // cleared only once saved: a failed send keeps the text
-      setChats(await window.api.listChats())
+      if (pair) setMessages((m) => [...m, ...pair])
+      else setDraft((d) => d || text) // stopped before any text: nothing was saved
+      setPending(null)
     } catch (e) {
+      setPending(null)
+      setDraft((d) => d || text) // a failed send keeps the text
       fail(e)
     } finally {
       setSending(false)
+      window.api.listChats().then(setChats, fail)
+      window.api.listModels().then(setModels, fail) // the reply updated the model's check
+    }
+  }
+
+  function stop() {
+    if (pending) window.api.cancelMessage(pending.chatId).catch(fail)
+  }
+
+  async function chooseModel(value: string) {
+    const id = value === '' ? null : Number(value)
+    setModelId(id)
+    if (currentId === null) return
+    try {
+      await window.api.setChatModel(currentId, id)
+      setChats(await window.api.listChats())
+    } catch (e) {
+      fail(e)
     }
   }
 
@@ -91,8 +144,9 @@ export default function App() {
     }
   }
 
+  // Confirmed inline (see the history list): a native confirm() leaves Electron's text fields unfocusable.
   async function remove(chat: Chat) {
-    if (!window.confirm(t('chat.deleteConfirm', { title: chat.title }))) return
+    setDeleting(null)
     try {
       await window.api.deleteChat(chat.id)
       if (chat.id === currentId) await openChat(null)
@@ -126,7 +180,10 @@ export default function App() {
   return (
     <>
       <aside className="sidebar">
-        <p className="wordmark">LearnAIng</p>
+        <p className="brand">
+          <img src={icon} alt="" />
+          LearnAIng
+        </p>
         <button className="new-chat" onClick={() => openChat(null)} disabled={sending}>
           <PlusIcon />
           {t('chat.new')}
@@ -136,8 +193,26 @@ export default function App() {
           {chats.length === 0 && <p className="muted">{t('chat.none')}</p>}
           <ul>
             {chats.map((c) => (
-              <li key={c.id} className={c.id === currentId ? 'active' : undefined}>
-                {editing?.id === c.id ? (
+              <li key={c.id} className={deleting === c.id ? 'confirming' : c.id === currentId ? 'active' : undefined}>
+                {deleting === c.id ? (
+                  <div
+                    className="confirm-delete"
+                    role="group"
+                    aria-label={`${t('chat.deleteAsk')} ${c.title}`}
+                    onKeyDown={(e) => e.key === 'Escape' && setDeleting(null)}
+                  >
+                    <p className="title">{c.title}</p>
+                    <p>{t('chat.deleteAsk')}</p>
+                    <div>
+                      <button autoFocus onClick={() => setDeleting(null)}>
+                        {t('common.cancel')}
+                      </button>
+                      <button className="destructive" onClick={() => remove(c)} disabled={sending}>
+                        {t('chat.deleteYes')}
+                      </button>
+                    </div>
+                  </div>
+                ) : editing?.id === c.id ? (
                   <input
                     aria-label={t('chat.titleLabel')}
                     value={editing.title}
@@ -169,7 +244,10 @@ export default function App() {
                       className="icon"
                       aria-label={t('chat.delete')}
                       title={t('chat.delete')}
-                      onClick={() => remove(c)}
+                      onClick={() => {
+                        setEditing(null)
+                        setDeleting(c.id)
+                      }}
                       disabled={sending}
                     >
                       <TrashIcon />
@@ -182,6 +260,15 @@ export default function App() {
         </nav>
 
         <div className="prefs">
+          <button
+            className="open-settings"
+            aria-current={settingsOpen ? 'page' : undefined}
+            onClick={() => setSettingsOpen(true)}
+            disabled={sending}
+          >
+            <GearIcon />
+            {t('settings.open')}
+          </button>
           <label>
             {t('settings.theme')}
             <select value={prefs.theme} onChange={(e) => updatePref('theme', e.target.value as Prefs['theme'])}>
@@ -214,58 +301,120 @@ export default function App() {
           </div>
         )}
 
-        <section className="thread" aria-label={t('chat.messages')}>
-          <div className="column">
-            {messages.length === 0 ? (
-              <div className="welcome">
-                <h1>{t('welcome.title')}</h1>
-                <p>{t('welcome.subtitle')}</p>
-              </div>
-            ) : (
-              messages.map((m) =>
-                m.role === 'user' ? (
-                  <article key={m.id} className="message user">
-                    <h2>{t('role.user')}</h2>
-                    <p>
-                      <span className="marked">{m.content}</span>
-                    </p>
-                  </article>
+        {settingsOpen ? (
+          <SettingsView t={t} onClose={() => setSettingsOpen(false)} onError={fail} />
+        ) : (
+          <>
+            <section className="thread" aria-label={t('chat.messages')}>
+              <div className="column">
+                {messages.length === 0 && !live ? (
+                  <div className="welcome">
+                    <img src={icon} alt="" />
+                    <h1>{t('welcome.title')}</h1>
+                    <p>{t('welcome.subtitle')}</p>
+                  </div>
                 ) : (
-                  <article key={m.id} className="message assistant">
-                    <h2>{t('role.assistant')}</h2>
-                    <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
-                  </article>
-                )
-              )
-            )}
-            <div ref={end} />
-          </div>
-        </section>
+                  messages.map((m) =>
+                    m.role === 'user' ? (
+                      <article key={m.id} className="message user">
+                        <h2 className="sr-only">{t('role.user')}</h2>
+                        <p className="bubble">{m.content}</p>
+                      </article>
+                    ) : (
+                      <article key={m.id} className="message assistant">
+                        <h2 className="sr-only">{t('role.assistant')}</h2>
+                        <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
+                      </article>
+                    )
+                  )
+                )}
+                {live && (
+                  <>
+                    <article className="message user">
+                      <h2 className="sr-only">{t('role.user')}</h2>
+                      <p className="bubble">{live.question}</p>
+                    </article>
+                    <article className="message assistant" aria-busy="true">
+                      <h2 className="sr-only">{t('role.assistant')}</h2>
+                      {live.answer ? (
+                        <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(live.answer) }} />
+                      ) : (
+                        <p className="typing" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </p>
+                      )}
+                    </article>
+                  </>
+                )}
+                <div ref={end} />
+              </div>
+            </section>
 
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void send()
-          }}
-        >
-          <div className="field">
-            <textarea
-              ref={composer}
-              aria-label={t('composer.label')}
-              placeholder={t('composer.placeholder')}
-              value={draft}
-              rows={1}
-              autoFocus
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={onComposerKey}
-            />
-            <button type="submit" disabled={sending || !draft.trim()}>
-              {t('composer.send')}
-            </button>
-          </div>
-          <p className="hint">{t('composer.hint')}</p>
-        </form>
+            <form
+              className="composer"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void send()
+              }}
+            >
+              <div className="field">
+                <textarea
+                  ref={composer}
+                  aria-label={t('composer.label')}
+                  placeholder={t('composer.placeholder')}
+                  value={draft}
+                  rows={1}
+                  autoFocus
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={onComposerKey}
+                />
+                {sending ? (
+                  <button type="button" className="send stop" aria-label={t('composer.stop')} title={t('composer.stop')} onClick={stop}>
+                    <StopIcon />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="send"
+                    aria-label={t('composer.send')}
+                    title={t('composer.send')}
+                    disabled={!draft.trim() || !ready}
+                  >
+                    <ArrowUpIcon />
+                  </button>
+                )}
+              </div>
+              <div className="composer-meta">
+                {enabled.length > 0 && (
+                  <select
+                    className="model-picker"
+                    aria-label={t('chat.model')}
+                    value={enabled.some((m) => m.id === modelId) ? String(modelId) : ''}
+                    onChange={(e) => chooseModel(e.target.value)}
+                    disabled={sending}
+                  >
+                    <option value="">{t('chat.auto', { model: auto?.name ?? '—' })}</option>
+                    {enabled.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} · {m.provider}
+                        {m.check_error !== null && ` (${t('models.failed')})`}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {ready ? (
+                  <p className="hint">{t('composer.hint')}</p>
+                ) : (
+                  <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
+                    {t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel')}
+                  </button>
+                )}
+              </div>
+            </form>
+          </>
+        )}
       </main>
     </>
   )
@@ -275,6 +424,31 @@ function PlusIcon() {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <path d="M8 3v10M3 8h10" />
+    </svg>
+  )
+}
+
+function ArrowUpIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+    </svg>
+  )
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="4.5" y="4.5" width="7" height="7" rx="1.2" fill="currentColor" />
+    </svg>
+  )
+}
+
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 1.8v1.6M8 12.6v1.6M14.2 8h-1.6M3.4 8H1.8M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1M12.4 12.4l-1.1-1.1M4.7 4.7 3.6 3.6" />
     </svg>
   )
 }

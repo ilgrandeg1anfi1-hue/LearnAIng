@@ -3,8 +3,31 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
 ## [Non rilasciato]
+
+## [0.2.0-fase2] - 2026-11-20
+### Aggiunto
+- Provider reali senza SDK (`fetch` + SSE): `openai-compatible` (OpenAI, OpenRouter, Ollama, LM Studio, endpoint personalizzati) e `anthropic`. Interfaccia unica `stream(messages, {model, json?, maxTokens, signal})`, modalità JSON, errori chiari e tradotti (rete, chiave, modello, limiti, server), annullamento (ADR 008).
+- Risposte in streaming nella chat, pulsante "Interrompi" (la parte già ricevuta resta salvata).
+- Impostazioni: provider da preset o endpoint personalizzato, chiavi API, modelli scoperti dal provider con contesto, costo e supporto JSON modificabili, ricerca dei server locali (Ollama, LM Studio).
+- Registro modelli e router a regole per fase (chat, estrazione, sintesi); scelta del modello per singola chat, "Automatico" come predefinito.
+- Verifica dei modelli: automatica quando si attiva un modello, e su richiesta per un modello o per tutti quelli attivi. Lo stato ("Funziona", "Non funziona" con il motivo, "Da verificare") compare nelle impostazioni e nel selettore. "Automatico" sceglie solo tra i modelli che funzionano e, se uno fallisce prima di rispondere, passa al successivo.
+- Test: adapter contro un server HTTP mock (stream, chunk spezzati, errori, timeout, redirect, abort); E2E con provider mock che verificano che la chiave non arriva mai al renderer, alle risposte IPC, ai log o in chiaro su disco; E2E su verifica dei modelli e passaggio al modello successivo.
+
+### Sicurezza
+- API key cifrate con `safeStorage` (DPAPI, varianti asincrone con ricifratura quando Windows la chiede) in una tabella separata, decifrate solo nel main al momento della richiesta; il renderer sa solo se una chiave c'è. Endpoint immutabile, niente redirect con la chiave, chiave solo su `https` o loopback, chiave mascherata in ogni errore.
+
+### Rimosso
+- Provider finto `echo`.
+
+### Modificato
+- Restyling grafico: superfici grafite, un solo accento blu inchiostro, font Inter (variabile, incluso nell'app) per tutta l'interfaccia e la chat, domande in bolle, sidebar e composer ridisegnati, animazioni brevi che rispettano "riduci movimento".
+- Nuova icona (piuma stilizzata con pennino blu su piastra grafite) per exe e pacchetto Microsoft Store; sorgente vettoriale in `build/icon.svg`, PNG rigenerati con `npx electron scripts/render-icons.mjs`.
+- La finestra si apre già del colore del tema (niente lampo bianco in modalità scura).
+- Eliminazione di chat e provider con conferma in linea al posto della finestra di sistema, che in Electron lasciava il campo di testo senza focus.
+
 ### Corretto
 - Exe portable in una cartella non scrivibile: messaggio d'errore tradotto e uscita pulita invece di un'eccezione con stack trace all'avvio.
+- Elenchi a discesa (modello, lingua, tema) illeggibili in tema scuro: testo chiaro su un popup bianco.
 
 ### Test
 - E2E di regressione per la cartella dati non creabile; E2E di persistenza su percorso con spazi, accenti e caratteri CJK.

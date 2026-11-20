@@ -16,7 +16,7 @@ describe('i18n', () => {
   })
 
   it('fills placeholders and leaves unknown ones visible', () => {
-    expect(translate('en', 'chat.deleteConfirm', { title: 'X' })).toContain('“X”')
+    expect(translate('en', 'provider.deleteConfirm', { name: 'X' })).toContain('“X”')
     expect(translate('it', 'error.generic')).toBe('Qualcosa è andato storto: {message}')
   })
 })

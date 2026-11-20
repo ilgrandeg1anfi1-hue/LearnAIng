@@ -1,25 +1,63 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from 'electron'
 import { mkdirSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { translate, type Key } from '../shared/i18n'
-import { echo } from './echo'
-import { isExternalUrl, isId, isSetting, isText, isTrustedSender, type Settings } from './security'
+import { presets } from '../shared/presets'
+import { ranked } from '../shared/router'
+import { connect, ProviderError, type Connection, type ErrorCode, type Kind } from './providers'
+import {
+  isApiKey,
+  isExternalUrl,
+  isId,
+  isModelMeta,
+  isProviderInput,
+  isSetting,
+  isText,
+  isTrustedSender,
+  keyAllowed,
+  type ModelMeta,
+  type ProviderInput,
+  type Settings
+} from './security'
 import {
   addMessage,
   createChat,
+  createProvider,
   deleteChat,
+  deleteProvider,
+  getChat,
+  getProviderKey,
   getSettings,
   listChats,
   listMessages,
+  listModels,
+  listProviders,
   openDb,
   renameChat,
-  setSetting
+  setChatModel,
+  setModelCheck,
+  setProviderKey,
+  setSetting,
+  syncModels,
+  updateModel
 } from './store'
 
 const TITLE_MAX = 200
 const MESSAGE_MAX = 100_000
+// shortcut: one output cap for every chat model; models whose max output is lower reject it with a clear error. Make it model metadata if that happens.
+const CHAT_MAX_TOKENS = 16_384
+const LOCAL_PROBE_TIMEOUT = 2_000
+/** Automatic choice: models tried in turn when one fails before writing anything. */
+const AUTO_ATTEMPTS = 3
+const MODEL_FAILURES: ErrorCode[] = ['notFound', 'request', 'server', 'badResponse']
+const CHECK_TIMEOUT_S = 30
+// A local server loads the model from disk on first use: measured 46 s for a 0.5B model with Ollama.
+// shortcut: one value for every loopback endpoint (local gateways to cloud models included), raise it if big local models time out.
+const LOCAL_CHECK_TIMEOUT_S = 120
+// Room for reasoning models to think before their first word; the check stops at that word anyway.
+const CHECK_MAX_TOKENS = 1_024
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -56,9 +94,43 @@ function handle(channel: string, valid: (args: unknown[]) => boolean, fn: (...ar
       throw new Error(`IPC ${channel}: untrusted sender`)
     }
     if (!valid(args)) throw new Error(`IPC ${channel}: invalid arguments`)
-    return fn(...args)
+    return fn(...args, event.sender) // the sender comes after the validated args, for handlers that stream back
   })
 }
+
+/** Provider failures → a translated message the user can act on (details already have the key masked). */
+function explain(e: unknown): unknown {
+  return e instanceof ProviderError ? new Error(t(`provider.${e.code}`, { detail: e.detail })) : e
+}
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** The only place a key is decrypted: it goes into one request's headers and nowhere else. */
+async function connection(p: { id: number; kind: Kind; base_url: string }): Promise<Connection> {
+  const encrypted = getProviderKey(db, p.id)
+  let apiKey: string | undefined
+  if (encrypted) {
+    let decrypted
+    try {
+      decrypted = await safeStorage.decryptStringAsync(Buffer.from(encrypted))
+    } catch {
+      // DPAPI binds keys to the Windows user: a data folder moved to another user or PC can't read them.
+      throw new Error(t('provider.keyUnreadable'))
+    }
+    apiKey = decrypted.result
+    if (decrypted.shouldReEncrypt) setProviderKey(db, p.id, await safeStorage.encryptStringAsync(apiKey))
+  }
+  return { kind: p.kind, baseUrl: p.base_url, apiKey }
+}
+
+function provider(id: number) {
+  const p = listProviders(db).find((p) => p.id === id)
+  if (!p) throw new Error(`Unknown provider ${id}`)
+  return p
+}
+
+/** Generation in progress per chat, so the renderer can stop it. */
+const running = new Map<number, AbortController>()
 
 async function confirmOpenExternal(url: string): Promise<void> {
   if (!isExternalUrl(url)) return
@@ -87,6 +159,8 @@ function createWindow(): void {
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
+    // Matches the renderer's --bg: no white flash before the first paint in dark mode.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -128,14 +202,133 @@ app.whenReady().then(() => {
   handle('chats:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteChat(db, id as number))
   handle('messages:list', (a) => a.length === 1 && isId(a[0]), (chatId) => listMessages(db, chatId as number))
   handle(
+    'chats:setModel',
+    (a) => a.length === 2 && isId(a[0]) && (a[1] === null || isId(a[1])),
+    (chatId, modelId) => setChatModel(db, chatId as number, modelId as number | null)
+  )
+  // Deltas stream to the renderer as `messages:delta` events; the reply resolves once the answer is saved.
+  // Both messages are saved only at the end: a failed request leaves nothing behind to resend.
+  // Stopped early → the partial answer is kept; stopped before any text → null, nothing saved.
+  // Every answer or failure updates the model's check, so "Automatic" learns which models work.
+  handle(
     'messages:send',
     (a) => a.length === 2 && isId(a[0]) && isText(a[1], MESSAGE_MAX),
-    async (chatId, content) => {
-      const user = addMessage(db, chatId as number, 'user', content as string)
+    async (chatId, content, sender) => {
+      const id = chatId as number
+      const chat = getChat(db, id)
+      if (!chat) throw new Error(`Unknown chat ${id}`)
+      if (running.has(id)) throw new Error(t('chat.busy'))
+      const enabled = listModels(db).filter((m) => m.enabled)
+      const pinned = enabled.find((m) => m.id === chat.model_id)
+      const candidates = pinned ? [pinned] : ranked(enabled, 'chat').slice(0, AUTO_ATTEMPTS)
+      if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
+
+      const history = [...listMessages(db, id).map(({ role, content }) => ({ role, content })), { role: 'user' as const, content: content as string }]
+      const controller = new AbortController()
+      running.set(id, controller)
       let reply = ''
-      for await (const chunk of echo(listMessages(db, chatId as number))) reply += chunk
-      return [user, addMessage(db, chatId as number, 'assistant', reply)]
+      try {
+        for (const [i, model] of candidates.entries()) {
+          let empty = false
+          try {
+            const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
+            for await (const delta of p.stream(history, { model: model.name, maxTokens: CHAT_MAX_TOKENS, signal: controller.signal })) {
+              reply += delta
+              const wc = sender as WebContents
+              if (!wc.isDestroyed()) wc.send('messages:delta', id, delta)
+            }
+            if (!reply && !controller.signal.aborted) {
+              empty = true
+              throw new Error(t('provider.empty'))
+            }
+            if (reply) setModelCheck(db, model.id, null)
+            break
+          } catch (e) {
+            if (controller.signal.aborted) break
+            const error = explain(e)
+            // Only failures of the model itself flag it; key, network and rate limits are the provider's state.
+            if (empty || (e instanceof ProviderError && MODEL_FAILURES.includes(e.code))) setModelCheck(db, model.id, messageOf(error))
+            // Not retried mid-answer: the user already saw part of this model's reply.
+            if (reply || i === candidates.length - 1) throw error
+          }
+        }
+      } finally {
+        running.delete(id)
+      }
+      if (!reply) return null
+      return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply)]
     }
+  )
+  handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())
+
+  handle('providers:list', (a) => a.length === 0, () => listProviders(db))
+  handle('providers:create', (a) => a.length === 1 && isProviderInput(a[0]), (input) => createProvider(db, input as ProviderInput))
+  handle('providers:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteProvider(db, id as number))
+  // One-way: the key comes in here and is never sent back (the renderer only sees `has_key`).
+  handle(
+    'providers:setKey',
+    (a) => a.length === 2 && isId(a[0]) && (a[1] === null || isApiKey(a[1])),
+    async (id, key) => {
+      const p = provider(id as number)
+      if (key === null) return setProviderKey(db, p.id, null)
+      if (!keyAllowed(p.base_url)) throw new Error(t('provider.keyHttp'))
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error(t('provider.noEncryption'))
+      setProviderKey(db, p.id, await safeStorage.encryptStringAsync(key as string))
+    }
+  )
+  handle('providers:refresh', (a) => a.length === 1 && isId(a[0]), async (id) => {
+    const p = provider(id as number)
+    try {
+      syncModels(db, p.id, await connect(await connection(p)).models())
+    } catch (e) {
+      throw explain(e)
+    }
+  })
+  // Probes the default ports of known local servers; adds the ones that answer, with their models.
+  handle('providers:discover', (a) => a.length === 0, async () => {
+    const probes = presets
+      .filter((p) => p.local)
+      .map(async (preset) => {
+        try {
+          return { preset, models: await connect({ kind: preset.kind, baseUrl: preset.base_url }).models(AbortSignal.timeout(LOCAL_PROBE_TIMEOUT)) }
+        } catch {
+          return undefined // not running
+        }
+      })
+    const found: string[] = []
+    for (const hit of await Promise.all(probes)) {
+      if (!hit) continue
+      const { name, kind, base_url } = hit.preset
+      const p = listProviders(db).find((p) => p.base_url === base_url) ?? createProvider(db, { name, kind, base_url })
+      syncModels(db, p.id, hit.models)
+      found.push(name)
+    }
+    return found
+  })
+  handle('models:list', (a) => a.length === 0, () => listModels(db))
+  // Asks for one word: the first token proves the model answers, so the stream is cut right there.
+  handle('models:check', (a) => a.length === 1 && isId(a[0]), async (id) => {
+    const model = listModels(db).find((m) => m.id === id)
+    if (!model) throw new Error(`Unknown model ${id}`)
+    const seconds = model.local ? LOCAL_CHECK_TIMEOUT_S : CHECK_TIMEOUT_S
+    const signal = AbortSignal.timeout(seconds * 1000)
+    let error: string | null = null
+    try {
+      const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
+      const stream = p.stream([{ role: 'user', content: 'Reply with the single word: OK' }], { model: model.name, maxTokens: CHECK_MAX_TOKENS, signal })
+      const first = await stream.next()
+      await stream.return(undefined) // closes the connection
+      if (first.done) error = t('provider.empty')
+    } catch (e) {
+      error = signal.aborted ? t('models.checkTimeout', { seconds: String(seconds) }) : messageOf(explain(e))
+    }
+    setModelCheck(db, model.id, error)
+    return listModels(db).find((m) => m.id === id)
+  })
+  handle(
+    'models:update',
+    (a) => a.length === 2 && isId(a[0]) && isModelMeta(a[1]),
+    (id, meta) => updateModel(db, id as number, meta as ModelMeta)
   )
   handle('settings:get', (a) => a.length === 0, settings)
   handle(

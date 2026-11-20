@@ -19,7 +19,7 @@
 └─────────────────────────────────────────────────────────────┘
 ```
 
-Stato attuale (Fase 1): finestra, preload, helper IPC validato; `src/main/store.ts` (SQLite, migrazioni, repository chat/messaggi/impostazioni), provider finto `src/main/echo.ts`; i18n condiviso in `src/shared/` (dizionari JSON + `translate()`); UI chat in `src/renderer/src/App.tsx`. Gli altri moduli `core/*` arrivano dalle fasi successive.
+Stato attuale (Fase 2): finestra, preload, helper IPC validato; `src/main/store.ts` (SQLite, migrazioni, repository chat/messaggi/impostazioni/provider/chiavi/modelli); `src/main/providers.ts` (adapter `openai-compatible` e `anthropic`, ADR 008), chiavi cifrate con `safeStorage` e decifrate solo in `connection()` di `src/main/index.ts`; in `src/shared/`: i18n (dizionari JSON + `translate()`), router a regole (`router.ts`), preset dei provider (`presets.ts`); UI: chat in `src/renderer/src/App.tsx`, impostazioni in `Settings.tsx`. Gli altri moduli `core/*` arrivano dalle fasi successive.
 
 ## Confini
 | Confine | Regola |
@@ -44,4 +44,5 @@ Stato attuale (Fase 1): finestra, preload, helper IPC validato; `src/main/store.
 ## Dipendenze ammesse
 - Runtime: `react`, `react-dom`; `node:sqlite` (integrato); `pdfjs-dist`, `mammoth`, `@mozilla/readability` + `linkedom`, `marked` + `dompurify` (dalle fasi che li usano).
 - Dev: `electron`, `electron-vite`, `vite`, `@vitejs/plugin-react`, `electron-builder`, `typescript`, `vitest`, `@playwright/test`, `eslint` (+ `@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`), `@types/*`.
+- Asset: font Inter (OFL) incluso come file in `src/renderer/src/fonts/`, non come pacchetto.
 - Esclusi: SDK dei provider AI, LangChain e simili, vector DB, librerie di stato/i18n (i18n = dizionari JSON + `t()`).

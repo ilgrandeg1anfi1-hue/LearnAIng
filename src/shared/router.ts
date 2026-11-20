@@ -1,0 +1,52 @@
+// Rule-based model choice per pipeline phase: transparent rules on registry metadata, no "smart" routing.
+// Shared: main routes the request, the renderer shows which model "Automatic" stands for.
+// A model chosen by hand for a chat always wins over this.
+
+export type Routable = {
+  enabled: boolean
+  local: boolean
+  context: number | null
+  cost_in: number | null
+  cost_out: number | null
+  json: boolean
+  checked_at: number | null
+  check_error: string | null
+}
+type Rule = { prefer: 'best' | 'cheap'; json?: boolean; minContext?: number }
+
+/** What each phase needs. Only `chat` runs today; the others are the research pipeline's (Phase 4). */
+export const rules = {
+  chat: { prefer: 'best' },
+  extract: { prefer: 'cheap', json: true },
+  synthesize: { prefer: 'best', minContext: 32_000 }
+} satisfies Record<string, Rule>
+export type Phase = keyof typeof rules
+
+/** USD per million tokens, input + output. Local models are free; unknown cloud prices are null. */
+const price = (m: Routable) => (m.local ? 0 : m.cost_in === null || m.cost_out === null ? null : m.cost_in + m.cost_out)
+const compare = (a: number, b: number) => (a < b ? -1 : a > b ? 1 : 0)
+const unchecked = (m: Routable) => Number(m.checked_at === null)
+
+/**
+ * Candidates for a phase, best first: enabled models that meet its needs (unknown context passes) and did not
+ * fail their last check. Models that answered their last check come before unchecked ones, then:
+ * "cheap" → lowest price, unknown prices last;
+ * "best" → cloud before local, then highest price, then largest context (price as the proxy for capability).
+ * Ties keep registry order.
+ */
+export function ranked<T extends Routable>(models: T[], phase: Phase): T[] {
+  const rule: Rule = rules[phase]
+  const fit = models.filter(
+    (m) =>
+      m.enabled && m.check_error === null && (!rule.json || m.json) && (!rule.minContext || m.context === null || m.context >= rule.minContext)
+  )
+  return fit.sort(
+    (a, b) =>
+      compare(unchecked(a), unchecked(b)) ||
+      (rule.prefer === 'cheap'
+        ? compare(price(a) ?? Infinity, price(b) ?? Infinity)
+        : compare(Number(a.local), Number(b.local)) || compare(price(b) ?? 0, price(a) ?? 0) || compare(b.context ?? 0, a.context ?? 0))
+  )
+}
+
+export const route = <T extends Routable>(models: T[], phase: Phase): T | undefined => ranked(models, phase)[0]
