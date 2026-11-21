@@ -98,4 +98,19 @@ describe('SearXNG adapter', () => {
     await expect(searchProvider({ kind: 'searxng', baseUrl: base }).search('q', 5)).rejects.toMatchObject({ code: 'badResponse' })
     await expect(searchProvider({ kind: 'searxng', baseUrl: 'http://127.0.0.1:1' }).search('q', 5)).rejects.toMatchObject({ code: 'network' })
   })
+
+  it('drops URL queries and fragments from error details, and caps them at 200 characters', async () => {
+    const provider = searchProvider({ kind: 'searxng', baseUrl: base })
+    handler = (_req, res) => {
+      res.writeHead(500)
+      res.end('Upstream https://up.example/x?token=SECRET#f failed')
+    }
+    await expect(provider.search('q', 5)).rejects.toMatchObject({ code: 'server', detail: 'HTTP 500: Upstream https://up.example/x failed' })
+    handler = (_req, res) => {
+      res.writeHead(500)
+      res.end('y'.repeat(300))
+    }
+    const e = await provider.search('q', 5).catch((e: unknown) => e)
+    expect((e as SearchError).detail).toHaveLength(200)
+  })
 })

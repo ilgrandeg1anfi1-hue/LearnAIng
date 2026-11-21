@@ -16,7 +16,11 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
  * named by `label` with its "{n}" filled in.
  */
 export function renderMarkdown(text: string, cited: number[] = [], label = '{n}'): string {
-  const html = DOMPurify.sanitize(marked.parse(text, { async: false }))
+  // No forms or ids/names/classes from the content: they could mimic the app's own controls (UI redress).
+  const html = DOMPurify.sanitize(marked.parse(text, { async: false }), {
+    FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'button'],
+    FORBID_ATTR: ['id', 'name', 'class'],
+  })
   if (!cited.length) return html
   const root = document.createElement('template')
   root.innerHTML = html // already sanitized; a template's content is inert
@@ -45,5 +49,6 @@ export function renderMarkdown(text: string, cited: number[] = [], label = '{n}'
     )
   }
   // Sanitized again: what reaches the page always comes straight out of DOMPurify, whatever a re-parse might mutate.
-  return DOMPurify.sanitize(root.innerHTML)
+  // The citation buttons (button.cite) are added after the first pass: this pass re-allows only button and class for them.
+  return DOMPurify.sanitize(root.innerHTML, { FORBID_TAGS: ['form', 'input', 'textarea', 'select'], FORBID_ATTR: ['id', 'name'] })
 }

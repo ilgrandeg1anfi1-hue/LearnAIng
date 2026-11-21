@@ -267,8 +267,8 @@ describe('errors', () => {
   })
 
   it('masks a key echoed where the error detail is cut', async () => {
-    // Key straddling the 300-character cut: masking after cutting would leak its first characters.
-    const body = 'x'.repeat(290 - 'HTTP 401: '.length) + KEY
+    // Key straddling the 200-character cut: masking after cutting would leak its first characters.
+    const body = 'x'.repeat(190 - 'HTTP 401: '.length) + KEY
     handler = (_req, res) => {
       res.writeHead(401)
       res.end(body)
@@ -287,7 +287,7 @@ describe('errors', () => {
     const e = await failure(collect(openai({ apiKey: ESC_KEY }).stream(chat, { model: 'm', maxTokens: 10 })))
     expect(e.detail).toBe('HTTP 401: Incorrect API key provided: ' + '*'.repeat(22)) // 3 + 16 + 3: the masks and the stars
     expect(leaksKey(e.message, ESC_KEY)).toBe(false)
-    expect(e.detail.length).toBeLessThanOrEqual(300)
+    expect(e.detail.length).toBeLessThanOrEqual(200)
   })
 
   it('masks a key JSON-escaped inside an error object', async () => {
@@ -300,16 +300,16 @@ describe('errors', () => {
     expect(leaksKey(e.message, ESC_KEY)).toBe(false)
   })
 
-  it('masks a partial key straddling the 300-character cut', async () => {
-    // The key starts at character 295: cutting before masking would leave 'sk-te' in the detail.
+  it('masks a partial key straddling the 200-character cut', async () => {
+    // The key starts at character 195: cutting before masking would leave 'sk-te' in the detail.
     const prefix = 'HTTP 401: '
     handler = (_req, res) => {
       res.writeHead(401)
-      res.end('x'.repeat(295 - prefix.length) + ESC_KEY)
+      res.end('x'.repeat(195 - prefix.length) + ESC_KEY)
     }
     const e = await failure(collect(openai({ apiKey: ESC_KEY }).stream(chat, { model: 'm', maxTokens: 10 })))
-    expect(e.detail).toBe(prefix + 'x'.repeat(285) + '***')
-    expect(e.detail.length).toBeLessThanOrEqual(300)
+    expect(e.detail).toBe(prefix + 'x'.repeat(185) + '***')
+    expect(e.detail.length).toBeLessThanOrEqual(200)
     expect(leaksKey(e.message, ESC_KEY)).toBe(false)
   })
 
@@ -319,6 +319,14 @@ describe('errors', () => {
       res.end('Bad gateway')
     }
     expect(await failure(openai().models())).toMatchObject({ code: 'server', detail: 'HTTP 502: Bad gateway' })
+  })
+
+  it('drops the query string and fragment of URLs in the error detail', async () => {
+    handler = (_req, res) => {
+      res.writeHead(502)
+      res.end('Upstream https://proxy.example/v1/x?token=abc&n=1#frag failed')
+    }
+    expect(await failure(openai().models())).toMatchObject({ code: 'server', detail: 'HTTP 502: Upstream https://proxy.example/v1/x failed' })
   })
 
   it('caps a model listing that is too large', async () => {
