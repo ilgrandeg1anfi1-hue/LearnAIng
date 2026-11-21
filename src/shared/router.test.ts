@@ -62,4 +62,23 @@ describe('route', () => {
     route(list, 'chat')
     expect(list).toEqual([local, bigCloud])
   })
+
+  it('without documents the chat rules are unchanged', () => {
+    expect(ranked([bigCloud, cheapCloud, local], 'chat', false).map((m) => m.name)).toEqual(['flagship', 'mini', 'llama-local'])
+    expect(route([bigCloud, local], 'chat', false)?.name).toBe('flagship')
+  })
+
+  it('with documents only usable local models are candidates, cloud never', () => {
+    expect(ranked([bigCloud, cheapCloud, local], 'chat', true).map((m) => m.name)).toEqual(['llama-local'])
+    expect(route([bigCloud, local], 'chat', true)?.name).toBe('llama-local')
+    expect(route([bigCloud, local], 'chat')?.name).toBe('flagship')
+  })
+
+  it('with documents and no usable local model the chat rules apply unchanged', () => {
+    const failedLocal = { ...local, checked_at: 1, check_error: 'HTTP 503' }
+    const disabledLocal = { ...local, enabled: false }
+    expect(ranked([bigCloud, cheapCloud, failedLocal], 'chat', true).map((m) => m.name)).toEqual(['flagship', 'mini'])
+    expect(ranked([bigCloud, cheapCloud, disabledLocal], 'chat', true).map((m) => m.name)).toEqual(['flagship', 'mini'])
+    expect(route([failedLocal], 'chat', true)).toBeUndefined()
+  })
 })

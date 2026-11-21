@@ -359,7 +359,8 @@ app.whenReady().then(() => {
       }
       const enabled = listModels(db).filter((m) => m.enabled)
       const pinned = enabled.find((m) => m.id === chat.model_id)
-      const candidates = pinned ? [pinned] : ranked(enabled, 'chat').slice(0, AUTO_ATTEMPTS)
+      // Chats with documents stay on local models while one is usable (the rewrite below uses the same first candidate).
+      const candidates = pinned ? [pinned] : ranked(enabled, 'chat', listDocuments(db, id).length > 0).slice(0, AUTO_ATTEMPTS)
       if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
 
       const saved = listMessages(db, id)

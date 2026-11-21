@@ -34,14 +34,17 @@ const unchecked = (m: Routable) => Number(m.checked_at === null)
  * "cheap" → lowest price, unknown prices last;
  * "best" → cloud before local, then highest price, then largest context (price as the proxy for capability).
  * Ties keep registry order.
+ * `hasDocuments` (chat with private documents): while a usable local model exists, only local models are candidates,
+ * so history and excerpts never reach the cloud. Without one, the rules above apply unchanged.
  */
-export function ranked<T extends Routable>(models: T[], phase: Phase): T[] {
+export function ranked<T extends Routable>(models: T[], phase: Phase, hasDocuments = false): T[] {
   const rule: Rule = rules[phase]
   const fit = models.filter(
     (m) =>
       m.enabled && m.check_error === null && (!rule.json || m.json) && (!rule.minContext || m.context === null || m.context >= rule.minContext)
   )
-  return fit.sort(
+  const local = fit.filter((m) => m.local)
+  return (hasDocuments && local.length ? local : fit).sort(
     (a, b) =>
       compare(unchecked(a), unchecked(b)) ||
       (rule.prefer === 'cheap'
@@ -50,4 +53,5 @@ export function ranked<T extends Routable>(models: T[], phase: Phase): T[] {
   )
 }
 
-export const route = <T extends Routable>(models: T[], phase: Phase): T | undefined => ranked(models, phase)[0]
+export const route = <T extends Routable>(models: T[], phase: Phase, hasDocuments = false): T | undefined =>
+  ranked(models, phase, hasDocuments)[0]
