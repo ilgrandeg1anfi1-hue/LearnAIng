@@ -1,6 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from 'electron'
 import { mkdirSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,8 +7,10 @@ import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
 import { presets } from '../shared/presets'
 import { ranked } from '../shared/router'
-import { DOC_EXTENSIONS, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, parse, toChunks } from './docs'
+import { DOC_EXTENSIONS, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, toChunks } from './docs'
+import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type Connection, type ErrorCode, type Kind } from './providers'
+import { runParse } from './worker-run'
 import {
   isApiKey,
   isExternalUrl,
@@ -70,6 +71,7 @@ const CHAT_TIMEOUT_S = 600
 const CHECK_MAX_TOKENS = 1_024
 /** Files per upload, and chunks shown to the model per question (about 1.5k tokens). */
 const MAX_FILES = 20
+const PARSE_TIMEOUT_MS = 120_000
 const EXCERPTS = 6
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
@@ -329,17 +331,18 @@ app.whenReady().then(() => {
     const { canceled, filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options))
     if (canceled || !filePaths.length) return null
     const errors: string[] = filePaths.length > MAX_FILES ? [t('docs.tooMany', { max: String(MAX_FILES) })] : []
-    // Parsed one at a time: a 20 MB PDF already takes a lot of memory.
-    // shortcut: parsing runs in the main process, so a huge or hostile file stalls IPC while it lasts; move it to a utilityProcess if that hurts.
+    // Parsed one at a time, each in its own worker thread: a huge or hostile file cannot stall IPC or the UI.
     for (const path of filePaths.slice(0, MAX_FILES)) {
       const name = basename(path).slice(0, TITLE_MAX) // shown and stored (also as the new chat title)
       try {
-        if ((await stat(path)).size > MAX_FILE_BYTES) throw new DocError('tooBig') // before reading it into memory
-        const data = await readFile(path)
-        const parsed = await parse(basename(path), data) // full name: a cut one could lose its extension
+        const worker = createParseWorker({
+          workerData: { path, name: basename(path) }, // full name: a cut one could lose its extension
+          resourceLimits: { maxOldGenerationSizeMb: 1536 }
+        })
+        const { parsed, size } = await runParse(worker, PARSE_TIMEOUT_MS)
         if (id !== null && !getChat(db, id)) return { chatId: null, errors } // chat deleted meanwhile
         id ??= createChat(db, name).id
-        addDocument(db, id, { name, kind: parsed.kind, size: data.length, pages: parsed.pages }, toChunks(parsed))
+        addDocument(db, id, { name, kind: parsed.kind, size, pages: parsed.pages }, toChunks(parsed))
       } catch (e) {
         const reason = e instanceof DocError ? t(`docs.${e.code}`, { mb: String(MAX_FILE_BYTES / 1024 / 1024) }) : messageOf(e)
         errors.push(t('docs.failed', { name, reason }))
