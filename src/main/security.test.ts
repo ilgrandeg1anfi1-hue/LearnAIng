@@ -7,6 +7,7 @@ import {
   isLocalUrl,
   isModelMeta,
   isProviderInput,
+  isPublicAddress,
   isSetting,
   isText,
   isTrustedSender,
@@ -156,6 +157,18 @@ describe('isExternalUrl', () => {
     for (const u of ['file:///C:/x', 'javascript:alert(1)', 'ms-settings:', 'about:blank', '']) {
       expect(isExternalUrl(u)).toBe(false)
     }
+  })
+})
+
+describe('isPublicAddress', () => {
+  it.each(['::ffff:0:7f00:1', '::ffff:0:127.0.0.1', '::FFFF:0:A9FE:A9FE', '0:0:0:0:ffff:0:8.8.8.8', '::ffff:0:0:0'])(
+    'SIIT translation %s is not public',
+    (ip) => expect(isPublicAddress(ip)).toBe(false)
+  )
+
+  it('keeps IPv4-mapped and ordinary public addresses public', () => {
+    expect(isPublicAddress('::ffff:8.8.8.8')).toBe(true)
+    expect(isPublicAddress('2606:4700:4700::1111')).toBe(true)
   })
 })
 

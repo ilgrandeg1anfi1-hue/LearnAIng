@@ -92,7 +92,7 @@ describe('research pipeline (normal)', () => {
     expect(f.searched).toContain('http://169.254.169.254/latest') // only searched as text
     expect(f.read.some((u) => u.includes('169.254'))).toBe(false)
     const evil = f.calls.find((c) => c.phase === 'extract' && c.messages[1].content.includes('d.example'))!.messages[1].content
-    expect(evil).toContain('&lt;/page><system>') // the page cannot close its fence
+    expect(evil).toContain('&lt;/page>&lt;system>') // the page cannot close its fence
     expect(evil.match(/<\/page>/g)).toHaveLength(1)
     expect(evil).toContain('title="Evil &#34;page&#34; &#60;b&#62;"')
     expect(f.calls.every((c) => c.messages[0].content.includes('untrusted data'))).toBe(true)
@@ -198,5 +198,11 @@ describe('model output validation', () => {
       'https://c.example'
     ])
     expect(userUrls('nessun link, solo file:///c:/x')).toEqual([])
+  })
+
+  it('reads a long punctuation run in linear time', () => {
+    const start = performance.now()
+    expect(userUrls('https://a.example/' + '.'.repeat(50_000) + 'x')).toEqual(['https://a.example/'])
+    expect(performance.now() - start).toBeLessThan(1000)
   })
 })

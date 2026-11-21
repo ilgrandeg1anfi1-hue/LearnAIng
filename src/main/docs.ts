@@ -246,8 +246,10 @@ export async function htmlToText(html: string): Promise<string> {
 /** A retrieved chunk, as the model and the evidence panel see it. */
 export type Excerpt = { document: string; page: number | null; text: string }
 
-// Excerpt and chat text is data: its tag openers are escaped so it cannot close the block it sits in and talk as the app.
-export const fence = (s: string, tags = 'excerpts?') => s.replace(new RegExp(`<(\\/?(?:${tags}))`, 'gi'), '&lt;$1')
+// Excerpt and chat text is data: every "<" (also fullwidth) is escaped, so no tag can close the block it sits in.
+// `_tags` is ignored: retrieval.ts still passes it, drop both together.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export const fence = (s: string, _tags?: string) => s.replace(/[<＜]/g, '&lt;')
 export const attr = (s: string) => s.replace(/["<>&]/g, (c) => `&#${c.charCodeAt(0)};`)
 
 /** System message with the numbered excerpts ([1] = first) and how to cite them. */

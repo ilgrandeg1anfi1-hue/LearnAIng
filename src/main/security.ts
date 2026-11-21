@@ -166,7 +166,7 @@ export function redactKey(text: string, key: string | undefined): string {
 }
 
 // Everything that is not the public internet: this machine, private and shared networks, link-local (cloud metadata at
-// 169.254.169.254), documentation, benchmark, multicast and reserved ranges, and IPv6 forms that tunnel to IPv4 (NAT64, 6to4, Teredo).
+// 169.254.169.254), documentation, benchmark, multicast and reserved ranges, and IPv6 forms that tunnel to IPv4 (NAT64, 6to4, Teredo, SIIT).
 // IPv4-mapped IPv6 (::ffff:a.b.c.d) is checked against the IPv4 rules by BlockList itself.
 const NOT_PUBLIC = new BlockList()
 for (const [net, prefix] of [
@@ -176,7 +176,7 @@ for (const [net, prefix] of [
 ] as const) NOT_PUBLIC.addSubnet(net, prefix, 'ipv4')
 for (const [net, prefix] of [
   ['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16],
-  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['::ffff:0:0:0', 96]
 ] as const) NOT_PUBLIC.addSubnet(net, prefix, 'ipv6')
 
 /** An IP address on the public internet. Anything that is not a valid address is not public. */

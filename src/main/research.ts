@@ -121,7 +121,12 @@ const key = (url: string) => {
 
 /** http(s) URLs the user wrote in the question: read first, like search results. */
 export function userUrls(question: string): string[] {
-  const found = (question.match(/https?:\/\/[^\s<>"'`)\]]+/gi) ?? []).map((u) => u.replace(/[.,;:!?]+$/, ''))
+  // A loop, not /[.,;:!?]+$/: that regex is quadratic on long punctuation runs.
+  const found = (question.match(/https?:\/\/[^\s<>"'`)\]]{1,2000}/gi) ?? []).map((u) => {
+    let end = u.length
+    while (end > 0 && '.,;:!?'.includes(u[end - 1])) end--
+    return u.slice(0, end)
+  })
   return [...new Set(found.filter((u) => URL.canParse(u)))].slice(0, USER_URLS)
 }
 
