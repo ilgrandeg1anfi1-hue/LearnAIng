@@ -85,6 +85,13 @@ test('documents are indexed per chat and answers cite the right passage', async 
   await expect(panel).toBeHidden()
   await expect(answer.getByRole('button', { name: translate('it', 'cite.open', { n: '1' }) })).toBeFocused()
 
+  // No word in common with the passage: the keyword rewrite brings "bombi" in, so the passage is still the best excerpt.
+  await ask(win, 'Quando arrivano gli impollinatori?')
+  expect(mock.requests.at(-1)?.system).toMatch(/<excerpt n="1" document="serra\.pdf" page="2">\nI bombi vengono introdotti/)
+  const rewrites = mock.requests.filter((r) => r.rewrite && r.user?.includes('<question>Quando arrivano gli impollinatori?</question>'))
+  expect(rewrites).toHaveLength(1)
+  expect(rewrites[0].user).toContain('<conversation>')
+
   await ask(win, 'Quando ha eruttato il Merlotti?')
   await win.locator('article.assistant').last().getByRole('button', { name: translate('it', 'cite.open', { n: '1' }) }).click()
   await expect(panel.locator('blockquote')).toContainText('nel 1987')
@@ -103,8 +110,9 @@ test('documents are indexed per chat and answers cite the right passage', async 
   await expect(panel.locator('blockquote')).toContainText('nel 1987')
 
   // Removed documents are no longer searched; other chats never see these documents.
+  // The chat still has serra.pdf, so its passages may come back through the rewrite; the removed document must not.
   await ask(win, 'Merlotti')
-  expect(mock.requests.at(-1)?.system).toBeUndefined()
+  expect(mock.requests.at(-1)?.system ?? '').not.toContain('vulcano.docx')
   await win.getByRole('button', { name: it['chat.new'] }).click()
   await ask(win, 'Quando arrivano i bombi?')
   expect(mock.requests.at(-1)?.system).toBeUndefined()

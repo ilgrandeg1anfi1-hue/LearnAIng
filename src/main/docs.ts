@@ -96,7 +96,7 @@ const STOPWORDS = new Set(
 /**
  * User text → FTS5 query: every word OR'ed, longer words as prefixes so plurals and other endings match too
  * ("batteria" also finds "batterie"). Only letters and digits reach FTS5, inside quotes: no query syntax from the user.
- * shortcut: crude suffix stripping instead of a stemmer, and only the last message is searched; revisit if recall tests or follow-up questions fall short.
+ * shortcut: crude suffix stripping instead of a stemmer; synonyms only as good as the model's keyword rewrite (retrieval.ts), which costs one extra model call per message in chats with documents. Revisit if recall falls short (a real stemmer, or a new ADR before any embeddings).
  */
 export function ftsQuery(text: string): string {
   const all = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
@@ -199,8 +199,8 @@ async function htmlToText(html: string): Promise<string> {
 /** A retrieved chunk, as the model and the evidence panel see it. */
 export type Excerpt = { document: string; page: number | null; text: string }
 
-// Excerpt text is file content: it must not be able to close the block it sits in and talk as the app.
-const fence = (s: string) => s.replace(/<(\/?excerpts?)/gi, '&lt;$1')
+// Excerpt and chat text is data: its tag openers are escaped so it cannot close the block it sits in and talk as the app.
+export const fence = (s: string, tags = 'excerpts?') => s.replace(new RegExp(`<(\\/?(?:${tags}))`, 'gi'), '&lt;$1')
 const attr = (s: string) => s.replace(/["<>&]/g, (c) => `&#${c.charCodeAt(0)};`)
 
 /** System message with the numbered excerpts ([1] = first) and how to cite them. */
