@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { citedNumbers } from '../shared/citations'
-import { chunk, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, normalize, parse, toChunks, zipDeclaredSize } from './docs'
+import { chunk, DocError, excerptsPrompt, fence, ftsQuery, MAX_FILE_BYTES, normalize, parse, toChunks, zipDeclaredSize } from './docs'
 import { addDocument, addMessage, createChat, deleteChat, deleteDocument, listDocuments, listMessages, migrate, migrations, searchChunks } from './store'
 import { cjkPdf, docx, pdf, zip } from './test-fixtures'
 
@@ -135,6 +135,10 @@ describe('citations', () => {
     expect(prompt).toContain('<excerpt n="1" document="a&#34;b&#60;c&#62;.pdf" page="2">')
     expect(prompt.match(/<\/excerpt>/g)).toHaveLength(1)
     expect(prompt.match(/<\/excerpts>/g)).toHaveLength(1)
+  })
+
+  it('escapes every "<" in file text, spaced, zero-width or fullwidth', () => {
+    expect(fence('a < /x> </x > <\u200b/x> ＜/x＞ 1<2')).toBe('a &lt; /x> &lt;/x > &lt;\u200b/x> &lt;/x＞ 1&lt;2')
   })
 })
 
