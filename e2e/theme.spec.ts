@@ -1,6 +1,7 @@
 import { _electron as electron, expect, test, type Page } from '@playwright/test'
 import it from '../src/shared/locales/it.json'
 import { addMockProvider, startMockProvider } from './mock-provider'
+import { translate } from '../src/shared/i18n'
 
 let mock: Awaited<ReturnType<typeof startMockProvider>>
 test.beforeAll(async () => (mock = await startMockProvider()))
@@ -90,6 +91,33 @@ for (const theme of ['light', 'dark'] as const) {
     await box.fill('FAIL')
     await box.press('Enter')
     await expect(win.getByRole('alert')).toBeVisible()
+    expect(await lowContrast(win)).toEqual([])
+    await win.getByRole('alert').getByRole('button').click()
+
+    // Study courses: the form, the course page with every topic state and a gap, a topic's chat with its bar.
+    await win.getByRole('button', { name: it['course.new'] }).click()
+    expect(await lowContrast(win)).toEqual([])
+    await win.getByLabel(it['course.titleLabel']).fill('Chimica')
+    await win.getByRole('button', { name: it['course.create'] }).click()
+    await win.getByRole('button', { name: translate('it', 'course.resume', { title: 'Atomi' }) }).click()
+    await win.getByRole('button', { name: it['course.start'] }).click()
+    await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+    await win.getByRole('button', { name: it['course.assess'] }).click()
+    await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+    expect(await lowContrast(win)).toEqual([])
+    await win.locator('.topic-bar .back').click()
+    await expect(win.locator('.topic.review .gaps')).toBeVisible()
+    expect(await lowContrast(win)).toEqual([])
+    await win.getByRole('button', { name: translate('it', 'course.resume', { title: 'Atomi' }) }).click()
+    await win.locator('.topic-bar select').selectOption('understood')
+    await win.locator('.topic-bar .back').click()
+    await win.getByRole('button', { name: translate('it', 'course.resume', { title: 'Legami' }) }).click()
+    await win.getByRole('button', { name: it['course.start'] }).click()
+    await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+    await win.locator('.topic-bar .back').click()
+    await expect(win.locator('.status.understood')).toBeVisible()
+    await expect(win.locator('.status.studying')).toBeVisible()
+    await expect(win.locator('.status.new')).toBeVisible()
     expect(await lowContrast(win)).toEqual([])
     await app.close()
   })

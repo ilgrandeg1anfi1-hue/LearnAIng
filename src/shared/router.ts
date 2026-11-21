@@ -1,8 +1,10 @@
 // Rule-based model choice per pipeline phase: transparent rules on registry metadata, no "smart" routing.
 // Shared: main routes the request, the renderer shows which model "Automatic" stands for.
 // A model chosen by hand for a chat always wins over this.
+import { looksSmall } from './reply'
 
 export type Routable = {
+  name: string
   enabled: boolean
   local: boolean
   context: number | null
@@ -34,7 +36,8 @@ const unchecked = (m: Routable) => Number(m.checked_at === null)
 
 /**
  * Candidates for a phase, best first: enabled models that meet its needs (unknown context passes) and did not
- * fail their last check. Models that answered their last check come before unchecked ones, then cloud before local,
+ * fail their last check. Small models (≤ 4B by name) come last, used only when nothing else is left: a checked 0.5B
+ * model was chosen over fifty unchecked large ones (ADR 014). Then models that answered their last check come before unchecked ones, then cloud before local,
  * then highest price, then largest context (price as the proxy for capability).
  * Ties keep registry order.
  * `hasDocuments` (chat with private documents): while a usable local model exists, only local models are candidates,
@@ -49,6 +52,7 @@ export function ranked<T extends Routable>(models: T[], phase: Phase, hasDocumen
   const local = fit.filter((m) => m.local)
   return (hasDocuments && local.length ? local : fit).sort(
     (a, b) =>
+      compare(Number(looksSmall(a.name)), Number(looksSmall(b.name))) ||
       compare(unchecked(a), unchecked(b)) ||
       compare(Number(a.local), Number(b.local)) ||
       compare(price(b) ?? -1, price(a) ?? -1) ||

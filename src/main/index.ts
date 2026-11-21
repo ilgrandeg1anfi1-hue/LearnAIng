@@ -8,12 +8,14 @@ import { translate, type Key } from '../shared/i18n'
 import { presets, searchPresets } from '../shared/presets'
 import { stripThinking } from '../shared/reply'
 import { ranked, type Phase } from '../shared/router'
+import { unitStatuses, type UnitStatus } from '../shared/study'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
-import { FORMAT, languageRule, modes, research, ResearchError, type Mode, type Report, type Source } from './research'
+import { askJson, FORMAT, languageRule, modes, research, ResearchError, type Mode, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
+import { assessMessages, outlineMessages, studyContext, toAssessment, toOutline } from './study'
 import { fetchPage, readable } from './web'
 import { runParse } from './worker-run'
 import {
@@ -40,7 +42,22 @@ import {
 import {
   addDocument,
   addMessage,
+  addNote,
+  addUnit,
   createChat,
+  createCourse,
+  deleteCourse,
+  deleteNote,
+  deleteUnit,
+  getCourse,
+  getUnit,
+  listCourses,
+  renameUnit,
+  setUnitStatus,
+  touchCourse,
+  unitChat,
+  unitOfChat,
+  updateNote,
   createProvider,
   deleteChat,
   deleteDocument,
@@ -70,6 +87,11 @@ import {
 
 const TITLE_MAX = 200
 const MESSAGE_MAX = 100_000
+// A course's goal can be a whole exam program pasted in; a note can be a saved deep report.
+const GOAL_MAX = 20_000
+const NOTE_MAX = 300_000
+// Outline and assessment: one JSON answer each, retried once, across up to AUTO_ATTEMPTS models.
+const COURSE_TIMEOUT_S = 600
 // shortcut: one output cap for every chat model; models whose max output is lower reject it with a clear error. Make it model metadata if that happens.
 const CHAT_MAX_TOKENS = 16_384
 const LOCAL_PROBE_TIMEOUT = 2_000
@@ -223,15 +245,11 @@ const testLoopback = !app.isPackaged && process.env.LEARNAING_TEST_LOOPBACK === 
 const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip === '127.0.0.1')
 
 /**
- * One research run for a chat message (src/main/research.ts). Every model request goes to the chat's pinned model, else
- * to the router's choice for its phase (the next candidate if one fails). Progress goes to the renderer as `research:progress`.
+ * Model requests outside the chat answer (research, course outline, assessment): each goes to the pinned model, else to
+ * the router's choice for its phase (the next candidate if one fails). `onDelta` receives a streamed answer as it arrives.
+ * `reply()`: what the result is labelled with (ADR 013): every model that answered, the first choice that failed, a cut-off answer.
  */
-async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents) {
-  const history = listMessages(db, chatId).map(({ role, content }) => ({ role, content }))
-  const engine = getSearchEngine(db)
-  if (!engine) throw new Error(t('research.noEngine'))
-  const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
-  // What the answer is labelled with (ADR 013): every model that answered a call, the first choice that failed, a cut-off answer.
+function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: string) => void) {
   const used = new Set<string>()
   const reply: Reply = { model: null, fallback_from: null, truncated: false }
   const ask = async (phase: Phase, messages: ChatMessage[], stream = false) => {
@@ -256,7 +274,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
         for await (const delta of p.stream(messages, options)) {
           text += delta
           // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
-          if (stream && !wc.isDestroyed()) wc.send('messages:delta', chatId, delta)
+          if (stream) onDelta?.(delta)
         }
         if (text) {
           used.add(model.name)
@@ -276,6 +294,17 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     }
     throw last
   }
+  return { ask, reply: (): Reply => ({ ...reply, model: [...used].join(', ') || null }) }
+}
+
+/** One research run for a chat message (src/main/research.ts). Progress goes to the renderer as `research:progress`. */
+async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents) {
+  const history = listMessages(db, chatId).map(({ role, content }) => ({ role, content }))
+  const engine = getSearchEngine(db)
+  if (!engine) throw new Error(t('research.noEngine'))
+  const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+  // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
+  const { ask, reply } = asker(pinnedId, signal, (delta) => !wc.isDestroyed() && wc.send('messages:delta', chatId, delta))
   const result = await research(question, mode, {
     ask,
     search: (query, count) => search.search(query, count, signal),
@@ -290,7 +319,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     },
     signal
   }, history)
-  return { ...result, reply: { ...reply, model: [...used].join(', ') || null } }
+  return { ...result, reply: reply() }
 }
 
 function provider(id: number) {
@@ -423,6 +452,14 @@ app.whenReady().then(() => {
       const chat = getChat(db, id)
       if (!chat) throw new Error(`Unknown chat ${id}`)
       if (running.has(id)) throw new Error(t('chat.busy'))
+      // A topic's chat: the first question starts the topic, and every reply knows the course (ADR 015).
+      const unit = unitOfChat(db, id)
+      if (unit) {
+        if (unit.status === 'new') setUnitStatus(db, unit.id, 'studying')
+        touchCourse(db, unit.course_id)
+      }
+      const course = unit && getCourse(db, unit.course_id)
+      const context = unit && course ? studyContext(course.course, course.units, getUnit(db, unit.id) ?? unit) : ''
       if (mode !== 'chat') {
         const controller = new AbortController()
         const timeout = AbortSignal.timeout(RESEARCH_TIMEOUT_S * 1000)
@@ -440,16 +477,14 @@ app.whenReady().then(() => {
         }
         if (!getChat(db, id)) return null // chat deleted meanwhile
         // Model output is checked: only numbers of sources it was actually given become citations.
-        const { answer, analysis, sources, reply } = result
+        const { answer, analysis, sources, reply, unchecked, angles } = result
+        // Numbers the code could not find in the cited sources: said right under the answer, not folded away (ADR 014).
+        const warning = unchecked.length ? `\n\n> ⚠ ${t('research.unchecked', { numbers: unchecked.join(', ') })}` : ''
+        const explored = angles.length ? `**${t('research.angles')}**\n\n${angles.map((a) => `- ${a}`).join('\n')}` : ''
+        const folded = [analysis, explored].filter(Boolean).join('\n\n')
         // The answer first; the check of its sources stays folded until opened. marked keeps Markdown between the HTML lines.
-        const report = analysis ? `${answer}
-
-<details>
-<summary>${t('research.analysis')}</summary>
-
-${analysis}
-
-</details>` : answer
+        const details = folded ? `\n\n<details>\n<summary>${t('research.analysis')}</summary>\n\n${folded}\n\n</details>` : ''
+        const report = `${answer}${warning}${details}`
         const citations = citedNumbers(report)
           .filter((n) => n >= 1 && n <= sources.length)
           .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
@@ -485,7 +520,7 @@ ${analysis}
         excerpts = hits.map(({ document, page, text }) => ({ document, page, text }))
         // One system message: the excerpts (if any) first, so the documents rule stays on top, then the tutor's way of teaching.
         const history = [
-          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR, FORMAT, languageRule(content as string)].filter(Boolean).join('\n\n') },
+          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR, context, FORMAT, languageRule(content as string)].filter(Boolean).join('\n\n') },
           ...saved.map(({ role, content }) => ({ role, content })),
           { role: 'user' as const, content: content as string }
         ]
@@ -541,6 +576,96 @@ ${analysis}
     }
   )
   handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())
+
+  // Study courses (ADR 015). The outline and the assessment are validated JSON from the model; the rest is plain data.
+  handle('courses:list', (a) => a.length === 0, () => listCourses(db))
+  handle('courses:get', (a) => a.length === 1 && isId(a[0]), (id) => getCourse(db, id as number) ?? null)
+  handle(
+    'courses:create',
+    (a) => a.length === 2 && isText(a[0], TITLE_MAX) && typeof a[1] === 'string' && a[1].length <= GOAL_MAX,
+    async (title, goal) => {
+      const { ask } = asker(null, AbortSignal.timeout(COURSE_TIMEOUT_S * 1000))
+      const outline = await askJson({ ask }, 'synthesize', outlineMessages(title as string, goal as string, settings().language), toOutline).catch((e: unknown) => {
+        throw explain(e)
+      })
+      if (!outline) throw new Error(t('course.badOutline'))
+      return getCourse(db, createCourse(db, (title as string).trim(), (goal as string).trim(), outline))
+    }
+  )
+  handle('courses:delete', (a) => a.length === 1 && isId(a[0]), (id) => {
+    // As for a chat: replies still streaming in the course's chats would keep spending tokens.
+    for (const unit of getCourse(db, id as number)?.units ?? []) if (unit.chat_id !== null) running.get(unit.chat_id)?.abort()
+    deleteCourse(db, id as number)
+  })
+  handle(
+    'units:add',
+    (a) => a.length === 3 && isId(a[0]) && (a[1] === null || isId(a[1])) && isText(a[2], TITLE_MAX),
+    (courseId, parentId, title) => {
+      const unit = addUnit(db, courseId as number, parentId as number | null, (title as string).trim())
+      if (!unit) throw new Error(`Unknown course or chapter ${courseId}/${parentId}`)
+      return unit
+    }
+  )
+  handle('units:rename', (a) => a.length === 2 && isId(a[0]) && isText(a[1], TITLE_MAX), (id, title) => renameUnit(db, id as number, (title as string).trim()))
+  handle('units:delete', (a) => a.length === 1 && isId(a[0]), (id) => {
+    const course = getCourse(db, getUnit(db, id as number)?.course_id ?? 0)
+    for (const unit of course?.units ?? []) {
+      if ((unit.id === id || unit.parent_id === id) && unit.chat_id !== null) running.get(unit.chat_id)?.abort()
+    }
+    deleteUnit(db, id as number)
+  })
+  handle(
+    'units:setStatus',
+    (a) => a.length === 2 && isId(a[0]) && unitStatuses.includes(a[1] as UnitStatus),
+    (id, status) => setUnitStatus(db, id as number, status as UnitStatus)
+  )
+  handle('units:open', (a) => a.length === 1 && isId(a[0]), (id) => {
+    const chatId = unitChat(db, id as number)
+    if (chatId === undefined) throw new Error(`Unknown topic ${id}`)
+    return chatId
+  })
+  // The assessment becomes an answer in the topic's chat (so it stays in its history) and, unless the model could not
+  // tell yet, the topic's status and gaps.
+  handle('units:assess', (a) => a.length === 1 && isId(a[0]), async (id) => {
+    const unit = getUnit(db, id as number)
+    if (!unit || unit.chat_id === null) throw new Error(`Unknown topic ${id}`)
+    const chatId = unit.chat_id
+    if (running.has(chatId)) throw new Error(t('chat.busy'))
+    const history = listMessages(db, chatId).map(({ role, content }) => ({ role, content }))
+    if (!history.some((m) => m.role === 'user')) throw new Error(t('course.nothingToAssess'))
+    const controller = new AbortController()
+    running.set(chatId, controller)
+    try {
+      const { ask, reply } = asker(getChat(db, chatId)?.model_id ?? null, AbortSignal.any([controller.signal, AbortSignal.timeout(COURSE_TIMEOUT_S * 1000)]))
+      const result = await askJson({ ask }, 'synthesize', assessMessages(unit, history, settings().language), toAssessment).catch((e: unknown) => {
+        if (controller.signal.aborted) return null
+        throw explain(e)
+      })
+      if (result === null || !getUnit(db, unit.id)) return null // stopped, or the topic was deleted meanwhile
+      if (!result) throw new Error(t('course.badAssessment'))
+      if (result.status !== 'unknown') setUnitStatus(db, unit.id, result.status, result.gaps.join('\n'))
+      const gaps = result.gaps.length ? `\n\n**${t('course.gaps')}**\n\n${result.gaps.map((g) => `- ${g}`).join('\n')}` : ''
+      const status = result.status === 'unknown' ? '' : `\n\n${t('course.assessed', { status: t(`course.status.${result.status}`) })}`
+      return addMessage(db, chatId, 'assistant', `${result.feedback}${gaps}${status}`, [], [], reply())
+    } finally {
+      running.delete(chatId)
+    }
+  })
+  handle(
+    'notes:add',
+    (a) => a.length === 4 && isId(a[0]) && (a[1] === null || isId(a[1])) && isText(a[2], TITLE_MAX) && isText(a[3], NOTE_MAX),
+    (courseId, unitId, title, content) => {
+      const note = addNote(db, courseId as number, unitId as number | null, (title as string).trim(), content as string)
+      if (!note) throw new Error(`Unknown course or topic ${courseId}/${unitId}`)
+      return note
+    }
+  )
+  handle(
+    'notes:update',
+    (a) => a.length === 3 && isId(a[0]) && isText(a[1], TITLE_MAX) && isText(a[2], NOTE_MAX),
+    (id, title, content) => updateNote(db, id as number, (title as string).trim(), content as string)
+  )
+  handle('notes:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteNote(db, id as number))
 
   handle('docs:list', (a) => a.length === 1 && isId(a[0]), (chatId) => listDocuments(db, chatId as number))
   handle('docs:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteDocument(db, id as number))

@@ -4,6 +4,7 @@ import { indexText, type Excerpt, type Part } from './docs'
 import type { Discovered, Kind } from './providers'
 import type { Source } from './research'
 import type { SearchKind } from './search'
+import type { Unit, UnitStatus } from '../shared/study'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
 /** `model_id`: model chosen by hand for this chat; null = automatic (router). */
@@ -154,7 +155,38 @@ export const migrations = [
   // 8: which model wrote each answer, and whether it was a fallback or cut off (ADR 013).
   `ALTER TABLE messages ADD COLUMN model TEXT;
    ALTER TABLE messages ADD COLUMN fallback_from TEXT;
-   ALTER TABLE messages ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;`
+   ALTER TABLE messages ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;`,
+  // 9: study courses (ADR 015). A topic's chat is an ordinary chat; deleting the course deletes it in code (deleteCourse).
+  `CREATE TABLE courses (
+     id INTEGER PRIMARY KEY,
+     title TEXT NOT NULL,
+     goal TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE TABLE units (
+     id INTEGER PRIMARY KEY,
+     course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+     parent_id INTEGER REFERENCES units(id) ON DELETE CASCADE,
+     position INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     summary TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'studying', 'understood', 'review')),
+     gaps TEXT NOT NULL DEFAULT '',
+     chat_id INTEGER UNIQUE REFERENCES chats(id) ON DELETE SET NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX units_by_course ON units(course_id, parent_id, position);
+   CREATE TABLE notes (
+     id INTEGER PRIMARY KEY,
+     course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+     unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+     title TEXT NOT NULL,
+     content TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX notes_by_course ON notes(course_id, id);`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -221,8 +253,11 @@ export function openDb(file: string): DatabaseSync {
   return db
 }
 
+/** The general history: chats of course topics are listed under their course instead. */
 export function listChats(db: DatabaseSync): Chat[] {
-  return db.prepare('SELECT * FROM chats ORDER BY updated_at DESC, id DESC').all() as Chat[]
+  return db
+    .prepare('SELECT * FROM chats WHERE id NOT IN (SELECT chat_id FROM units WHERE chat_id IS NOT NULL) ORDER BY updated_at DESC, id DESC')
+    .all() as Chat[]
 }
 
 export function createChat(db: DatabaseSync, title: string): Chat {
@@ -448,4 +483,132 @@ export function setSearchKey(db: DatabaseSync, encrypted: Uint8Array | null): vo
 
 export function getSearchKey(db: DatabaseSync): Uint8Array | undefined {
   return (db.prepare('SELECT key FROM search_key WHERE id = 1').get() as { key: Uint8Array } | undefined)?.key
+}
+
+/** A course in the list, with its progress over topics (chapters are not counted). */
+export type Course = { id: number; title: string; goal: string; created_at: number; updated_at: number; topics: number; understood: number; review: number }
+export type Note = { id: number; course_id: number; unit_id: number | null; title: string; content: string; created_at: number; updated_at: number }
+export type CourseDetail = { course: Course; units: Unit[]; notes: Note[] }
+/** A generated or typed outline: chapters with their topics, in study order. */
+export type Outline = { title: string; summary: string; topics: { title: string; summary: string }[] }[]
+
+const COURSE_COLUMNS = `c.*,
+  (SELECT count(*) FROM units u WHERE u.course_id = c.id AND u.parent_id IS NOT NULL) AS topics,
+  (SELECT count(*) FROM units u WHERE u.course_id = c.id AND u.parent_id IS NOT NULL AND u.status = 'understood') AS understood,
+  (SELECT count(*) FROM units u WHERE u.course_id = c.id AND u.parent_id IS NOT NULL AND u.status = 'review') AS review`
+
+export function listCourses(db: DatabaseSync): Course[] {
+  return db.prepare(`SELECT ${COURSE_COLUMNS} FROM courses c ORDER BY c.updated_at DESC, c.id DESC`).all() as Course[]
+}
+
+export function createCourse(db: DatabaseSync, title: string, goal: string, outline: Outline): number {
+  return transaction(db, () => {
+    const now = Date.now()
+    const id = Number(db.prepare('INSERT INTO courses (title, goal, created_at, updated_at) VALUES (?, ?, ?, ?)').run(title, goal, now, now).lastInsertRowid)
+    const insert = db.prepare('INSERT INTO units (course_id, parent_id, position, title, summary, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    outline.forEach((chapter, i) => {
+      const chapterId = Number(insert.run(id, null, i, chapter.title, chapter.summary, now).lastInsertRowid)
+      chapter.topics.forEach((topic, j) => insert.run(id, chapterId, j, topic.title, topic.summary, now))
+    })
+    return id
+  })
+}
+
+export function getCourse(db: DatabaseSync, id: number): CourseDetail | undefined {
+  const course = db.prepare(`SELECT ${COURSE_COLUMNS} FROM courses c WHERE c.id = ?`).get(id) as Course | undefined
+  if (!course) return undefined
+  const units = db.prepare('SELECT * FROM units WHERE course_id = ? ORDER BY parent_id IS NOT NULL, position, id').all(id) as Unit[]
+  const notes = db.prepare('SELECT * FROM notes WHERE course_id = ? ORDER BY id').all(id) as Note[]
+  return { course, units, notes }
+}
+
+/** Activity on a course (a message in one of its chats, a note, a status) brings it to the top of the list. */
+export function touchCourse(db: DatabaseSync, id: number): void {
+  db.prepare('UPDATE courses SET updated_at = ? WHERE id = ?').run(Date.now(), id)
+}
+
+/** Chats of the units matching `where` (one `?`, the id): deleted with them, since they are not listed anywhere else. */
+function deleteUnitChats(db: DatabaseSync, where: string, id: number): void {
+  db.prepare(`DELETE FROM chats WHERE id IN (SELECT chat_id FROM units WHERE chat_id IS NOT NULL AND ${where})`).run(id)
+  optimizeIndex(db)
+}
+
+export function deleteCourse(db: DatabaseSync, id: number): void {
+  transaction(db, () => {
+    deleteUnitChats(db, 'course_id = ?', id)
+    db.prepare('DELETE FROM courses WHERE id = ?').run(id)
+  })
+}
+
+export function getUnit(db: DatabaseSync, id: number): Unit | undefined {
+  return db.prepare('SELECT * FROM units WHERE id = ?').get(id) as Unit | undefined
+}
+
+/** A chapter (`parentId` null) or a topic at the end of a chapter of the same course. Undefined if the parent does not fit. */
+export function addUnit(db: DatabaseSync, courseId: number, parentId: number | null, title: string): Unit | undefined {
+  if (parentId !== null) {
+    const parent = getUnit(db, parentId)
+    if (!parent || parent.course_id !== courseId || parent.parent_id !== null) return undefined
+  } else if (!db.prepare('SELECT 1 FROM courses WHERE id = ?').get(courseId)) return undefined
+  const next = db.prepare('SELECT coalesce(max(position) + 1, 0) AS p FROM units WHERE course_id = ? AND parent_id IS ?').get(courseId, parentId) as { p: number }
+  touchCourse(db, courseId)
+  return db
+    .prepare('INSERT INTO units (course_id, parent_id, position, title, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING *')
+    .get(courseId, parentId, next.p, title, Date.now()) as Unit
+}
+
+export function renameUnit(db: DatabaseSync, id: number, title: string): void {
+  db.prepare('UPDATE units SET title = ?, updated_at = ? WHERE id = ?').run(title, Date.now(), id)
+}
+
+/** A chapter goes with its topics (ON DELETE CASCADE), and every chat among them with it. */
+export function deleteUnit(db: DatabaseSync, id: number): void {
+  transaction(db, () => {
+    deleteUnitChats(db, '(id = ?1 OR parent_id = ?1)', id)
+    db.prepare('DELETE FROM units WHERE id = ?').run(id)
+  })
+}
+
+/** `gaps`: replaces the stored ones when given (an assessment), kept otherwise (a status set by hand). */
+export function setUnitStatus(db: DatabaseSync, id: number, status: UnitStatus, gaps?: string): void {
+  const unit = getUnit(db, id)
+  if (!unit) return
+  db.prepare('UPDATE units SET status = ?, gaps = ?, updated_at = ? WHERE id = ?').run(status, gaps ?? unit.gaps, Date.now(), id)
+  touchCourse(db, unit.course_id)
+}
+
+/** The topic's chat, created the first time it is opened. Undefined for a chapter or an unknown id. */
+export function unitChat(db: DatabaseSync, id: number): number | undefined {
+  return transaction(db, () => {
+    const unit = getUnit(db, id)
+    if (!unit || unit.parent_id === null) return undefined
+    if (unit.chat_id !== null) return unit.chat_id
+    const chat = createChat(db, unit.title)
+    db.prepare('UPDATE units SET chat_id = ? WHERE id = ?').run(chat.id, id)
+    return chat.id
+  })
+}
+
+/** The topic a chat belongs to, if any. */
+export function unitOfChat(db: DatabaseSync, chatId: number): Unit | undefined {
+  return db.prepare('SELECT * FROM units WHERE chat_id = ?').get(chatId) as Unit | undefined
+}
+
+/** Undefined if the course does not exist or the unit is not in it. */
+export function addNote(db: DatabaseSync, courseId: number, unitId: number | null, title: string, content: string): Note | undefined {
+  if (unitId !== null && getUnit(db, unitId)?.course_id !== courseId) return undefined
+  if (!db.prepare('SELECT 1 FROM courses WHERE id = ?').get(courseId)) return undefined
+  const now = Date.now()
+  touchCourse(db, courseId)
+  return db
+    .prepare('INSERT INTO notes (course_id, unit_id, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *')
+    .get(courseId, unitId, title, content, now, now) as Note
+}
+
+export function updateNote(db: DatabaseSync, id: number, title: string, content: string): void {
+  db.prepare('UPDATE notes SET title = ?, content = ?, updated_at = ? WHERE id = ?').run(title, content, Date.now(), id)
+}
+
+export function deleteNote(db: DatabaseSync, id: number): void {
+  db.prepare('DELETE FROM notes WHERE id = ?').run(id)
 }

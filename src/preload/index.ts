@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { Mode, Progress, Source } from '../main/research'
 import type { ModelMeta, ProviderInput, SearchInput, Settings } from '../main/security'
-import type { Chat, Citation, Document, Message, Model, Provider, SearchEngine } from '../main/store'
+import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Note, Provider, SearchEngine } from '../main/store'
+import type { Unit, UnitStatus } from '../shared/study'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
 const api = {
@@ -58,10 +59,50 @@ const api = {
   listModels: (): Promise<Model[]> => ipcRenderer.invoke('models:list'),
   updateModel: (id: number, meta: ModelMeta): Promise<void> => ipcRenderer.invoke('models:update', id, meta),
   /** Sends the model a one-word request and records whether it answered; resolves to the updated entry. */
-  checkModel: (id: number): Promise<Model> => ipcRenderer.invoke('models:check', id)
+  checkModel: (id: number): Promise<Model> => ipcRenderer.invoke('models:check', id),
+  // Study courses (ADR 015).
+  listCourses: (): Promise<Course[]> => ipcRenderer.invoke('courses:list'),
+  getCourse: (id: number): Promise<CourseDetail | null> => ipcRenderer.invoke('courses:get', id),
+  /** The model writes the outline from the goal (an exam program, or what to explore); resolves to the new course. */
+  createCourse: (title: string, goal: string): Promise<CourseDetail> => ipcRenderer.invoke('courses:create', title, goal),
+  /** Deletes the course with its topics' chats and its notes. */
+  deleteCourse: (id: number): Promise<void> => ipcRenderer.invoke('courses:delete', id),
+  /** A chapter (parentId null) or a topic at the end of a chapter. */
+  addUnit: (courseId: number, parentId: number | null, title: string): Promise<Unit> => ipcRenderer.invoke('units:add', courseId, parentId, title),
+  renameUnit: (id: number, title: string): Promise<void> => ipcRenderer.invoke('units:rename', id, title),
+  deleteUnit: (id: number): Promise<void> => ipcRenderer.invoke('units:delete', id),
+  setUnitStatus: (id: number, status: UnitStatus): Promise<void> => ipcRenderer.invoke('units:setStatus', id, status),
+  /** The topic's chat id, created the first time. */
+  openUnit: (id: number): Promise<number> => ipcRenderer.invoke('units:open', id),
+  /** The model judges the student's answers in the topic's chat; resolves to its feedback, saved there (null if stopped). */
+  assessUnit: (id: number): Promise<Message | null> => ipcRenderer.invoke('units:assess', id),
+  addNote: (courseId: number, unitId: number | null, title: string, content: string): Promise<Note> =>
+    ipcRenderer.invoke('notes:add', courseId, unitId, title, content),
+  updateNote: (id: number, title: string, content: string): Promise<void> => ipcRenderer.invoke('notes:update', id, title, content),
+  deleteNote: (id: number): Promise<void> => ipcRenderer.invoke('notes:delete', id)
 }
 
 contextBridge.exposeInMainWorld('api', api)
 
 export type Api = typeof api
-export type { Chat, Citation, Document, Message, Mode, Model, ModelMeta, Progress, Provider, ProviderInput, SearchEngine, SearchInput, Settings, Source }
+export type {
+  Chat,
+  Citation,
+  Course,
+  CourseDetail,
+  Document,
+  Message,
+  Mode,
+  Model,
+  ModelMeta,
+  Note,
+  Progress,
+  Provider,
+  ProviderInput,
+  SearchEngine,
+  SearchInput,
+  Settings,
+  Source,
+  Unit,
+  UnitStatus
+}

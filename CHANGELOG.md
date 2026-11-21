@@ -3,21 +3,30 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
 ## [Non rilasciato]
+
+## [0.5.0] - 2026-11-21
 ### Aggiunto
 - Formule matematiche, fisiche e chimiche rese come MathML (KaTeX con mhchem): `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, `\ce{…}`; i prezzi con il dollaro restano testo; il TeX non valido appare come codice (ADR 013).
 - Sotto ogni risposta: il modello che l'ha scritta e gli avvisi quando Automatico ha ripiegato su un altro modello, quando il modello è piccolo o quando la risposta è stata tagliata al limite di lunghezza (con l'azione **Continua**).
 - Avviso sotto il composer quando il modello scelto è piccolo.
 - Test E2E di contrasto WCAG AA su tutte le viste, in tema chiaro e scuro.
+- Ricerca profonda multi-agente (ADR 014): il modello capo divide la domanda in 3–5 prospettive, un agente per prospettiva cerca, legge ed estrae in parallelo; i fatti ripetuti da più siti si fondono in affermazioni con più fonti; una revisione trova lacune, affermazioni da verificare e contraddizioni, e una seconda ondata di agenti le copre; il report arriva in streaming, con l'analisi delle fonti e le prospettive esplorate piegate sotto.
+- Percorsi di studio (ADR 015): un percorso nasce da titolo e obiettivo (anche un programma d'esame incollato); il modello propone capitoli e argomenti dalle basi all'avanzato, modificabili. Ogni argomento ha la sua chat, che riceve il contesto del percorso (struttura, stati, lacune) e un tutor che guida con indizi e domande. Stato per argomento (da iniziare, in corso, compreso, da rivedere) aggiornato da **Valuta le mie risposte** (con le lacune) o a mano; **Verificami** pone domande una alla volta; **Riprendi** apre il prossimo argomento utile; appunti in Markdown (formule incluse), scritti a mano o salvati da una risposta.
+- Controllo automatico dei numeri (Ricerca e Ricerca profonda): i numeri citati che non compaiono nelle fonti indicate vengono segnalati sotto la risposta.
 
 ### Modificato
 - La lingua della risposta è dichiarata nel prompt (italiano per le domande in italiano, anche con fonti in inglese).
 - Regola di formato comune a Chat e Ricerca: formule in LaTeX, codice in blocchi, diagrammi come tabelle, elenchi o schemi in testo.
 - Durante lo streaming la vista segue il testo solo se si è già in fondo.
+- Ricerca: al massimo una pagina per sito (due nella profonda); le pagine senza alcuna parola della domanda non diventano fonti.
+- Automatico mette in fondo i modelli piccoli (≤ 4B): prima un modello da 0,5B già verificato veniva scelto al posto di decine di modelli grandi non ancora verificati.
+- Al massimo due ricerche web alla volta, per non far scattare i blocchi anti-bot dei motori gratuiti.
 
 ### Corretto
 - `\(`, `\[`, `\frac`, `\nu` non vengono più rovinati dagli escape di Markdown.
 - I blocchi `<think>` dei modelli di ragionamento non compaiono più né vengono salvati.
 - Contrasto insufficiente: testo bianco sui pulsanti blu (3,9:1 → 5,2:1) e testo degli errori in tema chiaro.
+- Le formule nel report della Ricerca profonda non si rompono più (il report non è più JSON).
 
 ## [0.4.0-fase4] - 2026-11-21
 ### Aggiunto

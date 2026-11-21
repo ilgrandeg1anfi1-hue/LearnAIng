@@ -28,10 +28,11 @@ Verifica di fine fase: `npm run lint && npm test && npm run test:e2e && npm run 
 Temporaneo, finché non arriva la firma digitale: in locale l'ultimo passo è `npm run dist:local`; NSIS + portable si costruiscono in CI (`release.yml`). Vedi `docs/PROGRESS.md`.
 
 ## Struttura
-- `src/main/` — main process (Node). `security.ts` contiene i controlli puri ai confini (testati). `research.ts`: pipeline delle modalità Ricerca (`normal`) e Ricerca profonda (`deep`); la Chat e il suo prompt "tutor" sono in `index.ts` (ADR 012).
+- `src/main/` — main process (Node). `security.ts` contiene i controlli puri ai confini (testati). `research.ts`: pipeline delle modalità Ricerca (`normal`) e Ricerca profonda (`deep`); la Chat e il suo prompt "tutor" sono in `index.ts` (ADR 012). `study.ts`: percorsi di studio (struttura, contesto del percorso, valutazione; ADR 015).
 - `e2e/` — solo test (`*.spec.ts`); `*.local.spec.ts` = prove manuali saltate senza variabili d'ambiente. Script di utilità in `scripts/`.
 - `src/preload/` — unica superficie esposta al renderer (`window.api`).
-- `src/renderer/` — React, senza Node.
+- `src/renderer/` — React, senza Node. `App.tsx` (chat), `Course.tsx` (percorsi), `Settings.tsx`, `ui.tsx` (componenti condivisi: `Prose`, icone).
+- `src/shared/` — codice puro usato da main e renderer (i18n, router, `study.ts`, `reply.ts`).
 - `docs/` — architettura, sicurezza, progresso, ADR in `docs/decisions/`.
 
 ## Regole di sicurezza (non negoziabili)

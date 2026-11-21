@@ -14,12 +14,14 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
  * Given document excerpts (system message), the answer ends with " [1] [9]": a real citation and one out of range.
  * Keyword rewrites for document search (system message with "search keywords") answer with the question, the earlier user turns
  * and a synonym ("impollinatori" → "bombi"); they are recorded with `rewrite: true` and the fenced `user` text, so chat assertions skip them.
- * Research requests (plan / extract / report prompts) answer JSON: one query "api", the first line of each page as its fact
- * (pages saying OFFTOPIC are not relevant), and after 1 s a report citing [1] and an unknown [7]; recorded with `research: true`.
- * The fast research answer (Markdown) streams after 1 s a heading, then after 1 s more the text citing [1] and [7].
+ * Research requests are recorded with `research: true`. JSON steps: a follow-up plan → one query "api"; deep angles → two
+ * angles ("api", "bombi"); the review → one gap query and one conflict; extract → the first line of each page as its fact
+ * (pages saying OFFTOPIC are not relevant). Answers (fast) and reports (deep) stream Markdown: after 1 s a heading, after
+ * 1 s more the text citing [1] and an unknown [7]; the deep report also states a number no source has (99) and ends with
+ * its analysis after the mark.
  */
 export async function startMockProvider() {
-  const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; research?: boolean; user?: string }[] = []
+  const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; research?: boolean; course?: boolean; user?: string }[] = []
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/v1/models') {
       requests.push({ authorization: req.headers.authorization })
@@ -33,7 +35,27 @@ export async function startMockProvider() {
       const system = messages.find((m) => m.role === 'system')?.content
       const last = messages.at(-1)!.content
       const systems = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n')
-      const research = /You plan web searches|You extract facts|research report|You answer the question using only/.exec(systems)?.[0]
+      // Study courses: the outline (two chapters, three topics) and the assessment (one gap); recorded with `course: true`.
+      const course = /You design a study course|You assess how well a student/.exec(systems)?.[0]
+      if (course) {
+        requests.push({ authorization: req.headers.authorization, model, course: true, user: last })
+        const json =
+          course === 'You design a study course'
+            ? {
+                chapters: [
+                  { title: 'Basi', summary: 'Atomi e legami.', topics: [{ title: 'Atomi', summary: 'Struttura dell’atomo.' }, { title: 'Legami', summary: 'Covalenti e ionici.' }] },
+                  { title: 'Reazioni', summary: 'Come avvengono.', topics: [{ title: 'Equilibrio', summary: 'La costante K.' }] }
+                ]
+              }
+            : { status: 'review', gaps: ['Orbitali'], feedback: 'Quasi: rivedi gli orbitali.' }
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(json) } }] })}\n\ndata: [DONE]\n\n`)
+        return
+      }
+      // The review prompt also starts with "You lead a research team": checked first.
+      const research = systems.includes('Review them')
+        ? 'Review them'
+        : /You plan web searches|You extract facts|You write a research report|You answer the question using only|You lead a research team/.exec(systems)?.[0]
       if (research) {
         requests.push({ authorization: req.headers.authorization, model, research: true, user: last })
         const reply = (json: unknown) => {
@@ -41,30 +63,22 @@ export async function startMockProvider() {
           res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(json) } }] })}\n\ndata: [DONE]\n\n`)
         }
         if (research === 'You plan web searches') return reply({ queries: ['api'] })
-        if (research === 'You answer the question using only') {
-          const send = (content: string) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
-          setTimeout(() => {
-            res.writeHead(200, { 'content-type': 'text/event-stream' })
-            send('## Risposta\n\n')
-            setTimeout(() => {
-              send('Le api impollinano gran parte delle colture [1]. Dato inventato [7].')
-              res.end('data: [DONE]\n\n')
-            }, 1000)
-          }, 1000)
-          return
-        }
+        if (research === 'You lead a research team') return reply({ angles: [{ focus: 'Le api', queries: ['api'] }, { focus: 'I bombi', queries: ['bombi'] }] })
+        if (research === 'Review them') return reply({ gaps: ['lacune'], checks: [], conflicts: ['CONFLITTO tra [1] e [2]'] })
         if (research === 'You extract facts') {
           const text = /<page[^>]*>\n([^\n]*)/.exec(last)?.[1] ?? ''
           return reply(text.includes('OFFTOPIC') ? { relevant: false, facts: [] } : { relevant: true, facts: [text] })
         }
-        setTimeout(
-          () =>
-            reply({
-              answer: '## Risposta\n\nLe api impollinano gran parte delle colture [1]. Dato inventato [7].',
-              analysis: 'ANALISI: le fonti concordano [1, 2].'
-            }),
-          1000
-        )
+        const send = (content: string) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          send('## Risposta\n\n')
+          setTimeout(() => {
+            send('Le api impollinano gran parte delle colture [1]. Dato inventato [7].')
+            if (research === 'You write a research report') send(' Sono 99 specie [1].\n\n<!-- analysis -->\n\nANALISI: le fonti concordano [1, 2].')
+            res.end('data: [DONE]\n\n')
+          }, 1000)
+        }, 1000)
         return
       }
       if (system?.includes('search keywords')) {

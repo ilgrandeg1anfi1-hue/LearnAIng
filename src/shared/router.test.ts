@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ranked, route, type Routable } from './router'
 
-const model = (name: string, m: Partial<Routable> = {}): Routable & { name: string } => ({
+const model = (name: string, m: Partial<Routable> = {}): Routable => ({
   name,
   enabled: true,
   local: false,
@@ -32,6 +32,14 @@ describe('route', () => {
       expect(route([local, cheapCloud], phase)?.name).toBe('mini')
       expect(route([local], phase)?.name).toBe('llama-local')
     }
+  })
+
+  it('puts small models last, even when they are the only ones checked', () => {
+    const tiny = model('qwen2.5:0.5b', { local: true, checked_at: 1 })
+    const big = model('glm-5.3', { local: true })
+    expect(ranked([tiny, big], 'chat').map((m) => m.name)).toEqual(['glm-5.3', 'qwen2.5:0.5b'])
+    expect(route([tiny], 'chat')?.name).toBe('qwen2.5:0.5b') // still used when nothing else is left
+    expect(route([tiny, model('llama-3.2-3b', { cost_in: 1, cost_out: 1 }), local], 'chat')?.name).toBe('llama-local')
   })
 
   it('synthesize excludes contexts known to be too small, keeps unknown ones', () => {

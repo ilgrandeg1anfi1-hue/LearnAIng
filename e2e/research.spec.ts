@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test, type Page } from '@playwright/test'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import it from '../src/shared/locales/it.json'
 import { translate } from '../src/shared/i18n'
@@ -10,13 +10,17 @@ test.afterEach(() => expect(pageErrors.splice(0)).toEqual([]))
 
 // A fake SearXNG and the pages its results point to, on 127.0.0.1 (allowed only in unpackaged test runs, see
 // LEARNAING_TEST_LOOPBACK). One result points to 127.0.0.2, which stays blocked: it must never be requested.
+// The same handler listens on three ports: each port is its own site, since research takes few pages per site.
 let mock: Awaited<ReturnType<typeof startMockProvider>>
 let web: Server
+let sites: Server[]
 let base: string
+let site2: string
+let site3: string
 const hits: string[] = []
 test.beforeAll(async () => {
   mock = await startMockProvider()
-  web = createServer((req, res) => {
+  const handler = (req: IncomingMessage, res: ServerResponse) => {
     hits.push(req.url!)
     const html = (title: string, text: string) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -30,25 +34,29 @@ test.beforeAll(async () => {
           results: [
             { url: `${base}/api`, title: 'Api', content: '' },
             { url: `http://127.0.0.2:${port}/secret`, title: 'Interno', content: '' },
-            { url: `${base}/cucina`, title: 'Cucina', content: '' },
-            { url: `${base}/bombi`, title: 'Bombi', content: '' }
+            { url: `${site2}/cucina`, title: 'Cucina', content: '' },
+            { url: `${site3}/bombi`, title: 'Bombi', content: '' }
           ]
         })
       )
     } else if (req.url === '/api') html('Le api', 'Le api impollinano il 75% delle colture.')
-    else if (req.url === '/bombi') html('I bombi', 'I bombi volano anche a 5 gradi.')
+    else if (req.url === '/bombi') html('I bombi', 'I bombi, come le api, volano anche a 5 gradi.')
     else if (req.url === '/cucina') html('Ricette', 'OFFTOPIC ricette di cucina.')
     else {
       res.writeHead(404)
       res.end()
     }
-  })
-  await new Promise<void>((resolve) => web.listen(0, '127.0.0.1', resolve))
-  base = `http://127.0.0.1:${(web.address() as AddressInfo).port}`
+  }
+  sites = [createServer(handler), createServer(handler), createServer(handler)]
+  await Promise.all(sites.map((s) => new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve))))
+  ;[base, site2, site3] = sites.map((s) => `http://127.0.0.1:${(s.address() as AddressInfo).port}`)
+  web = sites[0]
 })
 test.afterAll(async () => {
-  web.closeAllConnections()
-  await new Promise((r) => web.close(r))
+  for (const s of sites) {
+    s.closeAllConnections()
+    await new Promise((r) => s.close(r))
+  }
   await mock.close()
 })
 
@@ -109,10 +117,11 @@ test('web research: progress, report with checked citations, sources saved with 
   expect(await report.getByRole('button', { name: cite }).first().evaluate((b) => getComputedStyle(b, '::after').content)).toBe('"Le api"')
   await expect(report.locator('details', { has: win.locator('summary', { hasText: it['research.analysis'] }) })).toHaveCount(0) // fast mode: no analysis
   const sources = report.locator('details.sources')
-  // No relevance check without the extract step: every page read is a source.
-  await expect(sources.locator('summary')).toHaveText(translate('it', 'research.sources', { count: '3' }))
+  // Without the extract step, a page sharing no word with the question is dropped by the keyword check.
+  await expect(sources.locator('summary')).toHaveText(translate('it', 'research.sources', { count: '2' }))
   await sources.locator('summary').click()
-  await expect(sources.getByRole('link')).toHaveText(['Le api', 'Ricette', 'I bombi'])
+  await expect(sources.getByRole('link')).toHaveText(['Le api', 'I bombi'])
+  expect(hits).toContain('/cucina') // read, then judged off topic
   expect(hits.some((h) => h.includes('secret'))).toBe(false)
 
   await report.getByRole('button', { name: cite }).first().click()
@@ -121,8 +130,8 @@ test('web research: progress, report with checked citations, sources saved with 
   await expect(evidence.getByRole('link')).toHaveText(`${base}/api`)
   await win.keyboard.press('Escape')
 
-  // A deep follow-up in the same chat: the planner gets the earlier turns, the second round runs, pages go through extract,
-  // and a structured report with a folded analysis is saved.
+  // A deep follow-up in the same chat: the lead plans angles with the earlier turns, agents run, the lead reviews,
+  // pages go through extract, and the report streams with its analysis folded and the unchecked number flagged.
   const plans = () => mock.requests.filter((r) => r.research && r.user?.includes('<question>') && !r.user.includes('<page') && !r.user.includes('<sources>'))
   const plansBefore = plans().length
   await win.getByRole('radio', { name: it['mode.deep'] }).check()
@@ -130,13 +139,13 @@ test('web research: progress, report with checked citations, sources saved with 
   await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
   await expect(win.locator('.message.assistant')).toHaveCount(2)
   const followUp = plans().slice(plansBefore)
-  expect(followUp.length).toBe(2) // one plan per round
+  expect(followUp.length).toBe(2) // the angles, then the review
+  expect(followUp[1].user).toContain('<angles>\n- Le api\n- I bombi\n</angles>')
   expect(followUp[0].user).toContain('<conversation>')
   expect(followUp[0].user).toContain('Perché le api sono importanti?')
   await expect(win.getByRole('radio', { name: it['mode.deep'] })).toBeChecked() // the mode stays chosen
   // The model saw the pages as fenced, untrusted data.
-  const extract = mock.requests.find((r) => r.research && r.user?.includes('<page url='))
-  expect(extract?.user).toContain(`<page url="${base}/api"`)
+  expect(mock.requests.some((r) => r.research && r.user?.includes(`<page url="${base}/api"`))).toBe(true)
   const deep = win.locator('.message.assistant').last()
   await expect(deep.locator('details.sources summary')).toHaveText(translate('it', 'research.sources', { count: '2' })) // off-topic page dropped
   // The answer comes first; the check of the sources is folded until opened.
@@ -145,6 +154,12 @@ test('web research: progress, report with checked citations, sources saved with 
   await analysis.locator('summary').click()
   await expect(analysis.getByText(/^ANALISI/)).toBeVisible()
   await expect(analysis.getByRole('button', { name: translate('it', 'cite.open', { n: '2' }) })).toBeVisible()
+  await expect(analysis).toContainText(it['research.angles'])
+  await expect(analysis.getByRole('listitem')).toHaveText(['Le api', 'I bombi'])
+  await expect(deep.locator('blockquote')).toContainText(translate('it', 'research.unchecked', { numbers: '99' }))
+  expect(await deep.innerText()).not.toContain('analysis -->')
+  const reportRequest = mock.requests.findLast((r) => r.research && r.user?.includes('<sources>'))
+  expect(reportRequest?.user).toContain('<conflicts>\n- CONFLITTO tra [1] e [2]\n</conflicts>')
 
   // Stopped mid-research: nothing saved, the text comes back, and the next research starts normally.
   await send(win, 'Domanda interrotta')
@@ -163,6 +178,6 @@ test('web research: progress, report with checked citations, sources saved with 
   await app.close()
   ;({ app, win } = await launch(dir))
   await win.getByRole('button', { name: 'Perché le api sono importanti?' }).click()
-  await expect(win.locator('.message.assistant details.sources summary').first()).toHaveText(translate('it', 'research.sources', { count: '3' }))
+  await expect(win.locator('.message.assistant details.sources summary').first()).toHaveText(translate('it', 'research.sources', { count: '2' }))
   await app.close()
 })

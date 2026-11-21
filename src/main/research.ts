@@ -1,10 +1,13 @@
-// Research pipeline as a state machine in code (ADR 002, ADR 012): plan → search → read → extract → synthesize.
-// The model answers validated JSON, or (normal mode's answer) plain Markdown checked like chat replies; it has no tools,
-// and the only URLs ever read come from search results or from the user's question, never from model output or page
-// text. Pages are fenced as untrusted data.
+// Research pipelines as state machines in code (ADR 002, 012, 014). The model answers validated JSON, or plain Markdown
+// checked like chat replies; it has no tools, and the only URLs ever read come from search results or from the user's
+// question, never from model output or page text. Pages are fenced as untrusted data.
+// normal ("Ricerca"): search → read → keyword passages → one streamed answer.
+// deep ("Ricerca profonda"): a lead model splits the question into angles; one agent per angle searches, reads and
+// extracts facts in parallel; facts are merged and deduplicated in code; the lead reviews them for gaps, contradictions
+// and claims to check; a second wave of agents covers those; the report streams as Markdown; numbers are checked in code.
 // Every dependency comes in through `Deps`, so the tests run it with fake models, search and pages. No electron import.
-import { citedNumbers } from '../shared/citations'
-import { stripThinking } from '../shared/reply'
+import { CITATION, citedNumbers } from '../shared/citations'
+import { ANALYSIS_MARK, stripThinking } from '../shared/reply'
 import type { Phase } from '../shared/router'
 import { attr, fence, STOPWORDS } from './docs'
 import type { ChatMessage } from './providers'
@@ -13,7 +16,8 @@ import { stems } from './stem'
 
 export type Mode = 'normal' | 'deep'
 export const modes: readonly Mode[] = ['normal', 'deep']
-export type Stage = 'plan' | 'search' | 'read' | 'extract' | 'synthesize'
+/** `explore`: deep mode's agents at work (done/total = angles finished); `review`: the lead checks what they found. */
+export type Stage = 'plan' | 'search' | 'read' | 'extract' | 'explore' | 'review' | 'synthesize'
 export type Progress = { stage: Stage; round: number; done: number; total: number }
 export type Page = { url: string; title: string; text: string }
 /** A source of the report: [n] in the text is sources[n - 1]. `text` = what was taken from the page. */
@@ -29,22 +33,17 @@ export type Deps = {
   signal: AbortSignal
 }
 
-/**
- * Per round: queries the model may plan, and new pages read. `extract`: one model call per page for its facts.
- * normal ("Ricerca", fast): a question that stands alone is searched as asked (no plan call), passages are picked by
- * keyword instead of extract calls, and the answer streams as Markdown: one model call in all.
- * deep ("Ricerca profonda"): plan, extract per page, a second round on the gaps, then a structured study report with an analysis.
- */
-export const MODES: Record<Mode, { rounds: { queries: number; pages: number }[]; extract: boolean }> = {
-  normal: { rounds: [{ queries: 2, pages: 4 }], extract: false },
+/** normal: one round of keyword passages. deep: agents per angle, then a second wave on what the review asks for. */
+export const MODES = {
+  normal: { queries: 2, pages: 4 },
   deep: {
-    rounds: [
-      { queries: 5, pages: 8 },
-      { queries: 3, pages: 5 }
-    ],
-    extract: true
+    angles: 5, // agents of the first wave
+    queriesPerAngle: 2,
+    pagesPerAngle: 3,
+    followUps: 4, // agents of the second wave: gaps to fill and claims to check, one query and 2 pages each
+    pagesPerFollowUp: 2
   }
-}
+} as const
 const RESULTS_PER_QUERY = 8
 const USER_URLS = 3
 const QUERY_MAX = 200
@@ -54,11 +53,19 @@ const FACT_MAX = 500
 const FALLBACK_CHARS = 1_500
 const PASSAGE_CHARS = 3_000 // per page in normal mode, in place of extracted facts
 const REPORT_MAX = 100_000
-const READ_PARALLEL = 4
+const READ_PARALLEL = 6
 // Earlier turns sent with plan and synthesize, so a follow-up ("and how much does it cost?") keeps its subject.
 const HISTORY_TURNS = 6
 const HISTORY_CHARS = 1_500
-const EXTRACT_PARALLEL = 3
+// Model calls of the agents at once, whatever the number of agents: a gateway's rate limit is per key, not per agent.
+const EXTRACT_PARALLEL = 4
+// Searches at once over a whole run: free engines answer a burst of ten with CAPTCHAs and suspensions (seen with SearXNG).
+const SEARCH_PARALLEL = 2
+// Pages per site over a whole run: coverage must not come from one site.
+const PER_HOST = { normal: 1, deep: 2 }
+const CLAIMS_MAX = 120 // sent to the review step
+const SAME_CLAIM = 0.6 // share of stems two facts must have in common to count as one claim
+export { ANALYSIS_MARK }
 
 export type ResearchErrorCode = 'noResults' | 'noSources' | 'badReport'
 export class ResearchError extends Error {
@@ -84,9 +91,12 @@ export function languageOf(text: string): 'it' | 'en' | undefined {
   return it > en ? 'it' : en > it ? 'en' : undefined
 }
 
-/** Weak models drift into the sources' language (mostly English): the reply language is stated outright when known. */
-export function languageRule(question: string): string {
-  const lang = languageOf(question)
+/**
+ * Weak models drift into the sources' language (mostly English): the reply language is stated outright when known.
+ * `fallback` (the app's language) for text too short to tell, like a course title.
+ */
+export function languageRule(question: string, fallback?: 'it' | 'en'): string {
+  const lang = languageOf(question) ?? fallback
   if (lang === 'it') return 'Write the whole reply in Italian, even when the sources or earlier messages are in English.'
   if (lang === 'en') return 'Write the whole reply in English.'
   return 'Reply in the language of the question.'
@@ -117,31 +127,61 @@ export function toQueries(v: unknown, max: number): string[] | undefined {
 export const toStandalone = (v: unknown): string | undefined =>
   isRecord(v) && typeof v.question === 'string' && v.question.trim() ? v.question.trim().slice(0, QUERY_MAX * 5) : undefined
 
+/** One line of research for one agent: what to look at, and the searches for it. */
+export type Angle = { focus: string; queries: string[] }
+
+/** `{"angles": [{"focus", "queries"}]}` → up to `max` angles with queries, or undefined if none is usable. */
+export function toAngles(v: unknown, max: number, queries: number): Angle[] | undefined {
+  if (!isRecord(v) || !Array.isArray(v.angles)) return undefined
+  const angles = v.angles
+    .filter(isRecord)
+    .map((a) => ({ focus: typeof a.focus === 'string' ? a.focus.trim().slice(0, QUERY_MAX) : '', queries: [...new Set(strings(a.queries, QUERY_MAX))].slice(0, queries) }))
+    .filter((a) => a.focus && a.queries.length)
+    .slice(0, max)
+  return angles.length ? angles : undefined
+}
+
 /** `{"relevant": bool, "facts": [...]}` → the facts (none if not relevant), or undefined if the shape is wrong. */
 export function toFacts(v: unknown): string[] | undefined {
   if (!isRecord(v) || typeof v.relevant !== 'boolean' || !Array.isArray(v.facts)) return undefined
   return v.relevant ? strings(v.facts, FACT_MAX).slice(0, FACTS) : []
 }
 
-/** Markdown text of a reply field, trimmed and capped; undefined if missing or blank. */
-function markdown(v: unknown): string | undefined {
-  if (typeof v !== 'string' || !stripThinking(v).trim()) return undefined
+export type Review = { gaps: string[]; checks: string[]; conflicts: string[] }
+/** The lead's review: searches for gaps, searches that would confirm or refute doubtful claims, contradictions found. */
+export function toReview(v: unknown, max: number): Review | undefined {
+  if (!isRecord(v) || (!Array.isArray(v.gaps) && !Array.isArray(v.checks))) return undefined
+  return { gaps: strings(v.gaps, QUERY_MAX).slice(0, max), checks: strings(v.checks, QUERY_MAX).slice(0, max), conflicts: strings(v.conflicts, FACT_MAX).slice(0, 10) }
+}
+
+/** Markdown text of a reply, trimmed and capped; undefined if blank. */
+function markdown(v: string): string | undefined {
   let text = stripThinking(v).trim()
+  if (!text) return undefined
   // Some models escape the Markdown twice: one line full of literal "\n" would render as a single paragraph.
   if (!text.includes('\n') && text.includes('\\n')) text = text.replace(/(?:\\r)?\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\"/g, '"')
   return text.slice(0, REPORT_MAX)
 }
 
-export type Report = { answer: string; analysis?: string }
-/** `{"answer": "...", "analysis": "..."}` → the report (analysis optional); a plain `{"report": "..."}` is taken as the answer. */
-export function toReport(v: unknown): Report | undefined {
-  if (!isRecord(v)) return undefined
-  const answer = markdown(v.answer) ?? markdown(v.report)
-  return answer ? { answer, analysis: markdown(v.analysis) } : undefined
+/**
+ * `unchecked`: numbers the answer cites to sources that do not contain them (see `unsupportedNumbers`).
+ * `angles`: what deep mode's agents explored, shown in the analysis.
+ */
+export type Report = { answer: string; analysis?: string; unchecked: string[]; angles: string[] }
+
+/** A streamed deep report → the answer and the analysis after ANALYSIS_MARK (a "## " heading may stand in for a lost mark). */
+export function splitReport(text: string): { answer: string; analysis?: string } | undefined {
+  const all = markdown(text)
+  if (!all) return undefined
+  const at = all.indexOf(ANALYSIS_MARK)
+  if (at < 0) return { answer: all }
+  const answer = all.slice(0, at).trim()
+  const analysis = all.slice(at + ANALYSIS_MARK.length).trim()
+  return answer ? { answer, analysis: analysis || undefined } : { answer: analysis }
 }
 
 /** Asks, validates, and asks once more with a reminder if the reply does not validate (ADR 002: tolerant parser + 1 retry). */
-async function askJson<T>(deps: Deps, phase: Phase, messages: ChatMessage[], valid: (v: unknown) => T | undefined): Promise<T | undefined> {
+export async function askJson<T>(deps: Pick<Deps, 'ask'>, phase: Phase, messages: ChatMessage[], valid: (v: unknown) => T | undefined): Promise<T | undefined> {
   for (const retry of [false, true]) {
     const asked = retry ? [...messages, { role: 'user' as const, content: 'Your reply was not valid JSON of the requested shape. Reply again with only that JSON.' }] : messages
     const value = valid(parseJson(await deps.ask(phase, asked)))
@@ -151,19 +191,38 @@ async function askJson<T>(deps: Deps, phase: Phase, messages: ChatMessage[], val
 }
 
 /** Runs `fn` over `items`, at most `n` at a time, keeping order. */
-async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+async function pool<T, R>(items: T[], n: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length)
   let next = 0
   await Promise.all(
     Array.from({ length: Math.min(n, items.length) }, async () => {
       while (next < items.length) {
         const i = next++
-        out[i] = await fn(items[i])
+        out[i] = await fn(items[i], i)
       }
     })
   )
   return out
 }
+
+/** At most `n` calls of the returned wrapper run at once; the others wait their turn. */
+function limiter(n: number) {
+  let active = 0
+  const waiting: (() => void)[] = []
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= n) await new Promise<void>((resolve) => waiting.push(resolve))
+    active++
+    try {
+      return await fn()
+    } finally {
+      active--
+      waiting.shift()?.()
+    }
+  }
+}
+
+const roots = (text: string, min = 4) =>
+  [...new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !STOPWORDS.has(w)).flatMap(stems).filter((r) => r.length >= min))]
 
 /**
  * The parts of a page that matter for the question, without a model call: its opening plus the lines sharing the
@@ -172,15 +231,14 @@ async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): P
  */
 export function passages(text: string, question: string, max = PASSAGE_CHARS): string {
   if (text.length <= max) return text
-  const words = (question.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !STOPWORDS.has(w))
-  const roots = [...new Set(words.flatMap(stems).filter((r) => r.length >= 4))]
+  const wanted = roots(question)
   const scored = text
     .split('\n')
     .map((p) => p.trim())
     .filter(Boolean)
     .map((p, i) => {
       const lower = p.toLowerCase()
-      return { p, i, score: i === 0 ? Infinity : roots.filter((r) => lower.includes(r)).length }
+      return { p, i, score: i === 0 ? Infinity : wanted.filter((r) => lower.includes(r)).length }
     })
   const kept: typeof scored = []
   let used = 0
@@ -192,12 +250,21 @@ export function passages(text: string, question: string, max = PASSAGE_CHARS): s
   return kept.length ? kept.sort((a, b) => a.i - b.i).map((s) => s.p).join('\n') : text.slice(0, max)
 }
 
+/** Whether a page shares at least one word stem with the question: a cheap relevance test for normal mode. */
+export const onTopic = (text: string, question: string) => {
+  const lower = text.toLowerCase()
+  const wanted = roots(question, 3) // three letters count here: "api", "dna"
+  return !wanted.length || wanted.some((r) => lower.includes(r))
+}
+
 /** Same page for dedup: no fragment, no trailing slash. */
 const key = (url: string) => {
   const u = new URL(url)
   u.hash = ''
   return u.href.replace(/\/$/, '')
 }
+// With the port: in the tests each fake site is a port of 127.0.0.1.
+const host = (url: string) => new URL(url).host.replace(/^www\./, '')
 
 /** http(s) URLs the user wrote in the question: read first, like search results. */
 export function userUrls(question: string): string[] {
@@ -217,50 +284,117 @@ export function conversation(history: ChatMessage[]): string {
   return `<conversation>\n${turns.map((m) => `<${m.role}>${fence(m.content.slice(0, HISTORY_CHARS))}</${m.role}>`).join('\n')}\n</conversation>\n`
 }
 const FOLLOW_UP = 'The question may continue the earlier conversation: resolve what it refers to (names, places, dates) from there.'
+const hasHistory = (history: ChatMessage[]) => history.some((m) => m.role !== 'system')
 
-export function planMessages(question: string, max: number, notes: Source[], history: ChatMessage[] = []): ChatMessage[] {
-  const known = notes.length
-    ? `\n<notes>\n${notes.map((s) => `- ${fence(s.title)}: ${fence(s.text.slice(0, 300))}`).join('\n')}\n</notes>`
-    : ''
-  const followUp = history.some((m) => m.role !== 'system')
+/** Normal mode, follow-up questions only: the question made self-contained, and up to `max` queries. */
+export function planMessages(question: string, max: number, history: ChatMessage[] = []): ChatMessage[] {
   return [
     {
       role: 'system',
       content: [
-        `You plan web searches to answer the user's question. Reply with JSON: {"queries": ["...", ...]} with at most ${max} short search-engine queries, different from each other, in the language most likely to find good sources (English too if useful).`,
+        `You plan web searches to answer the user's question. Reply with JSON: {"question": "...", "queries": ["...", ...]}: "question" is the question rewritten to stand on its own, in its language; at most ${max} short search-engine queries, different from each other, in the language most likely to find good sources (English too if useful).`,
         'Every query must stand on its own: keep the names, places, dates and numbers of the question.',
-        followUp &&
-          `${FOLLOW_UP} Add "question": the user's question rewritten to stand on its own, in its language, so {"question": "...", "queries": [...]}.`,
-        known && 'Notes already found are listed: plan only queries for what they leave unanswered; reply {"queries": []} if nothing is missing.',
+        FOLLOW_UP,
+        UNTRUSTED
+      ].join('\n')
+    },
+    { role: 'user', content: `${conversation(history)}<question>${fence(question)}</question>` }
+  ]
+}
+
+/** Deep mode: the lead splits the question into angles, one agent each. */
+export function anglesMessages(question: string, history: ChatMessage[] = []): ChatMessage[] {
+  const { angles, queriesPerAngle } = MODES.deep
+  const followUp = hasHistory(history)
+  return [
+    {
+      role: 'system',
+      content: [
+        `You lead a research team that must cover a question as completely as possible. Split it into 3 to ${angles} distinct angles that together leave nothing important out, chosen for this question: for example the fundamentals and definitions, how it works (mechanisms, causes), the key data, numbers and dates, history and current state, debates and alternative views, practical applications and examples.`,
+        `For each angle give "focus" (one line: what this agent must find) and ${queriesPerAngle} search-engine queries, varied in wording, aimed at different kinds of sources (reference works, official or academic sources, recent reporting), in English and in the question's language when that helps.`,
+        'Every query must stand on its own: keep the names, places, dates and numbers of the question.',
+        `Reply with JSON: {"angles": [{"focus": "...", "queries": ["...", "..."]}]}.`,
+        followUp && `${FOLLOW_UP} Add "question": the user's question rewritten to stand on its own, in its language.`,
         UNTRUSTED
       ]
         .filter(Boolean)
         .join('\n')
     },
-    { role: 'user', content: `${followUp ? conversation(history) : ''}<question>${fence(question)}</question>${known}` }
+    { role: 'user', content: `${followUp ? conversation(history) : ''}<question>${fence(question)}</question>` }
   ]
 }
 
-export function extractMessages(question: string, page: Page): ChatMessage[] {
+/** One page → its facts for the question; `focus`: the agent's angle, so each agent keeps what its line of research needs. */
+export function extractMessages(question: string, page: Page, focus?: string): ChatMessage[] {
   return [
     {
       role: 'system',
       content: [
         "You extract facts from one web page for a research question. Reply with JSON: {\"relevant\": true|false, \"facts\": [\"...\"]}.",
-        `facts: at most ${FACTS} self-contained statements from the page that help answer the question, each one sentence or two, in the page's own language and close to its own words (do not translate), with numbers, names and dates kept. relevant: false and no facts if the page does not help.`,
+        `facts: at most ${FACTS} self-contained statements from the page that help answer the question${focus ? ', especially about the focus' : ''}, each one sentence or two, in the page's own language and close to its own words (do not translate), with numbers, units, names and dates kept exactly. Mark an opinion or a forecast as such. relevant: false and no facts if the page does not help.`,
         UNTRUSTED
       ].join('\n')
     },
     {
       role: 'user',
-      content: `<question>${fence(question)}</question>\n<page url="${attr(page.url)}" title="${attr(page.title)}">\n${fence(page.text.slice(0, PAGE_CHARS))}\n</page>`
+      content: `<question>${fence(question)}</question>${focus ? `\n<focus>${fence(focus)}</focus>` : ''}\n<page url="${attr(page.url)}" title="${attr(page.title)}">\n${fence(page.text.slice(0, PAGE_CHARS))}\n</page>`
     }
   ]
 }
 
+/** A fact found on one or more pages: the same statement from several sites is one claim, backed by each of them. */
+export type Claim = { text: string; sources: number[] }
+
+/** Facts of all sources → distinct claims, those backed by most sources first (ties keep discovery order). */
+export function mergeClaims(sources: Source[]): Claim[] {
+  const claims: (Claim & { roots: Set<string> })[] = []
+  for (const s of sources) {
+    for (const text of s.text.split('\n').map((f) => f.trim()).filter(Boolean)) {
+      const r = new Set(roots(text))
+      const same = claims.find((c) => {
+        const shared = [...r].filter((x) => c.roots.has(x)).length
+        return shared > 0 && shared / Math.min(r.size, c.roots.size) >= SAME_CLAIM && Math.abs(r.size - c.roots.size) <= Math.max(r.size, c.roots.size) / 2
+      })
+      if (same) {
+        if (!same.sources.includes(s.n)) same.sources.push(s.n)
+      } else claims.push({ text, sources: [s.n], roots: r })
+    }
+  }
+  return claims
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => b.c.sources.length - a.c.sources.length || a.i - b.i)
+    .map(({ c }) => ({ text: c.text, sources: c.sources }))
+}
+
+const claimLines = (claims: Claim[]) =>
+  claims
+    .slice(0, CLAIMS_MAX)
+    .map((c) => `- ${fence(c.text)} [${c.sources.join(', ')}]`)
+    .join('\n')
+
+/** Deep mode: the lead reads what the agents found (claims with their sources) and decides the second wave. */
+export function reviewMessages(question: string, angles: Angle[], claims: Claim[]): ChatMessage[] {
+  const max = MODES.deep.followUps
+  return [
+    {
+      role: 'system',
+      content: [
+        "You lead a research team. Your agents explored the question from several angles; their findings are listed as claims, each with the numbers of the sources that state it. Review them before the report is written. Reply with JSON: {\"gaps\": [...], \"checks\": [...], \"conflicts\": [...]}.",
+        `gaps: up to ${max} search-engine queries for what an expert answer still needs and no claim covers. checks: up to ${max} queries that would confirm or refute the most important claims backed by one source only, or numbers and dates that look doubtful. conflicts: claims that contradict each other, each as one line naming both and their sources. Empty lists when there is nothing to add.`,
+        UNTRUSTED
+      ].join('\n')
+    },
+    {
+      role: 'user',
+      content: `<question>${fence(question)}</question>\n<angles>\n${angles.map((a) => `- ${fence(a.focus)}`).join('\n')}\n</angles>\n<claims>\n${claimLines(claims)}\n</claims>`
+    }
+  ]
+}
+
+const sourceBlocks = (sources: Source[]) => sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`).join('\n')
+
 /** Normal mode: a short Markdown answer from the page passages, streamed to the user. */
 export function answerMessages(question: string, sources: Source[], history: ChatMessage[] = []): ChatMessage[] {
-  const blocks = sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`)
   const context = conversation(history)
   return [
     {
@@ -271,43 +405,141 @@ export function answerMessages(question: string, sources: Source[], history: Cha
         FORMAT,
         'Open with the direct answer in one or two sentences, then explain it clearly in a few short paragraphs or a list, defining technical terms. Keep it under about 300 words.',
         'Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
-        'Take numbers, dates and names from the sources as written. If the sources do not settle something, say so plainly instead of guessing.',
+        'Take numbers, dates and names from the sources as written. Where sources disagree, say so and give both. If the sources do not settle something, say so plainly instead of guessing. Ignore sources that are off topic.',
         context && `${FOLLOW_UP} The conversation is context only, never a source.`,
         UNTRUSTED
       ]
         .filter(Boolean)
         .join('\n')
     },
-    { role: 'user', content: `${context}<question>${fence(question)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
+    { role: 'user', content: `${context}<question>${fence(question)}</question>\n<sources>\n${sourceBlocks(sources)}\n</sources>` }
   ]
 }
 
-export function synthesizeMessages(question: string, sources: Source[], history: ChatMessage[] = []): ChatMessage[] {
-  const blocks = sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`)
+/** Deep mode: the study report, streamed as Markdown; the source analysis follows ANALYSIS_MARK. */
+export function reportMessages(question: string, sources: Source[], conflicts: string[] = [], history: ChatMessage[] = []): ChatMessage[] {
   const context = conversation(history)
+  const known = conflicts.length ? `\n<conflicts>\n${conflicts.map((c) => `- ${fence(c)}`).join('\n')}\n</conflicts>` : ''
   return [
     {
       role: 'system',
       content: [
-        'You write a research report that answers the question using only the numbered sources. Reply with JSON: {"answer": "...", "analysis": "..."}.',
-        'answer: the report itself, in Markdown, in the language of the question, written for someone studying the topic. Open with the direct answer in one or two sentences, then build it up step by step in short sections with Markdown headings (## …) that fit the question: define technical terms the first time, give a concrete example where it helps, and show how the key concepts connect. It answers the question; it is not a discussion of the sources: never write "source 2 says". Where sources disagree, give the best-supported value and name the alternative in a few words. Take every number, date and name from the sources as written: never compute or guess one.',
+        'You write a research report that answers the question using only the numbered sources, for someone studying the topic. Reply in Markdown, not JSON.',
         languageRule(question),
-        `${FORMAT} Inside the JSON strings every LaTeX backslash is doubled: \\\\frac, \\\\ce.`,
-        "End the answer with a review section (a heading such as \"## Ripasso\" in the question's language): the key points as a short list, then two or three questions to test understanding.",
-        'analysis: Markdown for readers who want to check the answer: what is well established (several sources agree), what is uncertain or disputed, what is inference rather than stated by a source, how reliable the sources look, and what they leave unanswered.',
-        'In both, cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
+        FORMAT,
+        'Open with the direct answer in one or two sentences, then build it up step by step in short sections with Markdown headings (## …) that fit the question: start from the fundamentals, define technical terms the first time, give concrete examples, show how the key concepts connect, and go on to the advanced points. Use everything relevant the sources offer: coverage matters. It answers the question; it is not a discussion of the sources: never write "source 2 says".',
+        'Take every number, date and name from the sources as written: never compute or guess one. Where sources disagree (see <conflicts> if given), give the best-supported value and name the alternative with its sources.',
+        "End the report with a review section (a heading such as \"## Ripasso\" in the question's language): the key points as a short list, then three questions to test understanding.",
+        `Then write a line with exactly ${ANALYSIS_MARK} and, after it, the analysis in Markdown for readers who want to check the report: what is well established (several independent sources agree), what is uncertain or disputed, what is your inference rather than stated by a source, how reliable the sources look, and what they leave unanswered.`,
+        'Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
         context && `${FOLLOW_UP} The conversation is context only, never a source.`,
         UNTRUSTED
       ]
         .filter(Boolean)
         .join('\n')
     },
-    { role: 'user', content: `${context}<question>${fence(question)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
+    { role: 'user', content: `${context}<question>${fence(question)}</question>\n<sources>\n${sourceBlocks(sources)}\n</sources>${known}` }
   ]
 }
 
+/** Digits of a number, whatever its separators: "1.234,5" and "1,234.5" both → "12345". */
+const digits = (n: string) => n.replace(/[^\d]/g, '')
+
 /**
- * The whole pipeline. Throws ResearchError when nothing usable comes out, provider errors and aborts as they are.
+ * Numbers the answer states next to a citation that none of the cited sources contains: the deterministic check of
+ * ADR 002 for the claims easiest to get wrong. Formulas, citation numbers and one-digit numbers are not checked
+ * (sources often spell those out). shortcut: digits only, "3 milioni" vs "3.000.000" counts as missing; add unit-aware
+ * parsing if it flags too many.
+ */
+export function unsupportedNumbers(answer: string, sources: Source[]): string[] {
+  const missing = new Set<string>()
+  const prose = answer.replace(/\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|`[^`]*`/g, ' ')
+  for (const sentence of prose.split(/(?<=[.!?])\s+|\n+/)) {
+    const cited = [...sentence.matchAll(new RegExp(CITATION.source, 'g'))].flatMap((m) => m[1].split(',').map(Number))
+    const texts = cited.map((n) => sources[n - 1]?.text).filter((t): t is string => t !== undefined)
+    if (!texts.length) continue
+    const inSources = new Set(texts.flatMap((t) => (t.match(/\d[\d.,]*\d|\d/g) ?? []).map(digits)))
+    for (const n of sentence.replace(new RegExp(CITATION.source, 'g'), ' ').match(/\d[\d.,]*\d|\d/g) ?? []) {
+      const d = digits(n)
+      if (d.length >= 2 && !inSources.has(d) && ![...inSources].some((s) => s.includes(d))) missing.add(n.replace(/[.,]$/, ''))
+    }
+  }
+  return [...missing]
+}
+
+type Picked = { url: string; title: string }
+
+/** Shared by every agent of one run, so no two of them read the same page and no site fills the report. */
+class Reader {
+  private seen = new Set<string>()
+  private hosts = new Map<string, number>()
+  private searchSlot = limiter(SEARCH_PARALLEL)
+  constructor(
+    private deps: Deps,
+    private perHost: number
+  ) {}
+
+  /** The results not taken yet, best first, each site at most `perHost` times over the whole run. */
+  take(results: Picked[], max: number): Picked[] {
+    const out: Picked[] = []
+    for (const r of results) {
+      if (out.length >= max) break
+      let k: string, h: string
+      try {
+        k = key(r.url)
+        h = host(r.url)
+      } catch {
+        continue
+      }
+      if (this.seen.has(k) || (this.hosts.get(h) ?? 0) >= this.perHost) continue
+      this.seen.add(k)
+      this.hosts.set(h, (this.hosts.get(h) ?? 0) + 1)
+      out.push(r)
+    }
+    return out
+  }
+
+  /** Searches every query at once and interleaves the lists, so each query contributes its best results first. */
+  async search(queries: string[], onError: (e: unknown) => void): Promise<Picked[]> {
+    const lists = await Promise.all(
+      queries.map((q) =>
+        this.searchSlot(() => this.deps.search(q, RESULTS_PER_QUERY)).catch((e: unknown): SearchResult[] => {
+          this.deps.signal.throwIfAborted()
+          onError(e)
+          return []
+        })
+      )
+    )
+    return Array.from({ length: Math.max(0, ...lists.map((l) => l.length)) }, (_, rank) => lists.flatMap((l) => l[rank] ?? [])).flat()
+  }
+
+  /** Up to `max` pages that download and have text, trying further results when some fail. */
+  async read(results: Picked[], max: number, onRead: () => void): Promise<Page[]> {
+    const pages: Page[] = []
+    let rest = results
+    while (pages.length < max && rest.length) {
+      const batch = this.take(rest, max - pages.length)
+      if (!batch.length) break
+      rest = rest.slice(rest.indexOf(batch.at(-1)!) + 1)
+      const read = await pool(batch, READ_PARALLEL, async (r) => {
+        try {
+          const page = await this.deps.read(r.url)
+          if (!page.text.trim()) return undefined
+          onRead()
+          return { ...page, title: (page.title || r.title || host(page.url)).slice(0, 300) }
+        } catch {
+          this.deps.signal.throwIfAborted()
+          return undefined
+        }
+      })
+      pages.push(...read.filter((p): p is Page => p !== undefined))
+    }
+    return pages
+  }
+}
+
+/**
+ * Runs a research. Throws ResearchError when nothing usable comes out, provider errors and aborts as they are.
  * Search, read and extract failures of single queries or pages are skipped (logged nowhere: nothing secret, just noise).
  */
 export async function research(
@@ -317,108 +549,116 @@ export async function research(
   /** Earlier turns of the chat, for follow-up questions. */
   history: ChatMessage[] = []
 ): Promise<Report & { sources: Source[] }> {
-  const seen = new Set<string>()
-  const sources: Source[] = []
-  let found = 0 // search results over all rounds
+  return mode === 'deep' ? deep(question, deps, history) : normal(question, deps, history)
+}
+
+/** Fails with the right code when nothing usable was found. */
+function nothingFound(found: number, searchError: unknown): never {
+  if (!found && searchError) throw searchError
+  throw new ResearchError(found ? 'noSources' : 'noResults')
+}
+
+async function normal(question: string, deps: Deps, history: ChatMessage[]): Promise<Report & { sources: Source[] }> {
+  const { queries: maxQueries, pages: maxPages } = MODES.normal
+  const reader = new Reader(deps, PER_HOST.normal)
   let searchError: unknown
-  let topic = question // what pages are read for: a follow-up becomes self-contained once the plan rewrites it
-  const { rounds, extract } = MODES[mode]
-  // Normal mode skips the plan call when the question stands alone; a follow-up needs it to become self-contained.
-  const quick = !extract && !history.some((m) => m.role !== 'system') && question.length <= QUERY_MAX
-  for (const [round, { queries: maxQueries, pages: maxPages }] of rounds.entries()) {
-    deps.signal.throwIfAborted()
-    // plan
-    if (!quick) deps.progress({ stage: 'plan', round, done: 0, total: 1 })
-    const plan = quick
-      ? undefined
-      : await askJson(deps, 'plan', planMessages(question, maxQueries, sources, history), (v) => {
-          const queries = toQueries(v, maxQueries)
-          const standalone = toStandalone(v)
-          return queries || standalone ? { queries: queries ?? [], standalone } : undefined
-        })
-    if (round === 0 && plan?.standalone) topic = plan.standalone
-    // A model that cannot plan still gets the question searched as it is; a later round with nothing to add ends the research.
-    const queries = plan?.queries.length ? plan.queries : round === 0 ? [topic.slice(0, QUERY_MAX)] : []
-    if (!queries.length) break
+  let topic = question
+  let queries = [question.slice(0, QUERY_MAX)]
+  // A question that stands alone is searched as asked; a follow-up needs one plan call to become self-contained.
+  if (hasHistory(history) || question.length > QUERY_MAX) {
+    deps.progress({ stage: 'plan', round: 0, done: 0, total: 1 })
+    const plan = await askJson(deps, 'plan', planMessages(question, maxQueries, history), (v) => {
+      const q = toQueries(v, maxQueries)
+      const standalone = toStandalone(v)
+      return q || standalone ? { queries: q ?? [], standalone } : undefined
+    })
+    if (plan?.standalone) topic = plan.standalone
+    queries = plan?.queries.length ? plan.queries : [topic.slice(0, QUERY_MAX)]
+  }
+  deps.progress({ stage: 'search', round: 0, done: 0, total: queries.length })
+  const results = [...userUrls(question).map((url) => ({ url, title: '' })), ...(await reader.search(queries, (e) => (searchError ??= e)))]
+  let read = 0
+  const pages = await reader.read(results, maxPages, () => deps.progress({ stage: 'read', round: 0, done: read++, total: maxPages }))
+  // Off-topic pages stay out of the sources, unless nothing else is left.
+  const relevant = pages.filter((p) => onTopic(p.text, topic))
+  const sources = (relevant.length ? relevant : pages).map((page, i) => ({ n: i + 1, url: page.url, title: page.title, text: passages(page.text, topic) }))
+  if (!sources.length) nothingFound(results.length, searchError)
 
-    // search: every query at once
-    deps.progress({ stage: 'search', round, done: 0, total: queries.length })
-    const lists = await Promise.all(
-      queries.map((q) =>
-        deps.search(q, RESULTS_PER_QUERY).catch((e: unknown): SearchResult[] => {
-          deps.signal.throwIfAborted()
-          searchError ??= e
-          return []
-        })
-      )
-    )
-    found += lists.flat().length
-    // Interleaved, so every query contributes its best results first; user URLs come before them in the first round.
-    const urls = [
-      ...(round === 0 ? userUrls(question).map((url) => ({ url, title: '' })) : []),
-      ...Array.from({ length: Math.max(0, ...lists.map((l) => l.length)) }, (_, rank) => lists.flatMap((l) => l[rank] ?? []))
-        .flat()
-    ]
-    const picked: { url: string; title: string }[] = []
-    for (const r of urls) {
-      const k = key(r.url)
-      if (seen.has(k)) continue
-      seen.add(k)
-      picked.push(r)
-    }
+  deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
+  const answer = markdown(await deps.ask('synthesize', answerMessages(question, sources, history), true))
+  if (!answer) throw new ResearchError('badReport')
+  return { answer, sources, unchecked: unsupportedNumbers(answer, sources), angles: [] }
+}
 
-    // read: the first pages that download, in result order, up to the round's quota.
-    const pages: Page[] = []
-    let tried = 0
-    let ok = 0
-    while (pages.length < maxPages && tried < picked.length) {
-      const batch = picked.slice(tried, tried + (maxPages - pages.length))
-      tried += batch.length
-      const read = await pool(batch, READ_PARALLEL, async (r) => {
-        deps.progress({ stage: 'read', round, done: ok, total: maxPages })
-        try {
-          const page = await deps.read(r.url)
-          if (!page.text.trim()) return undefined
-          ok++
-          return { ...page, title: page.title || r.title || new URL(page.url).hostname }
-        } catch {
-          deps.signal.throwIfAborted()
-          return undefined
-        }
-      })
-      pages.push(...read.filter((p): p is Page => p !== undefined))
-    }
+async function deep(question: string, deps: Deps, history: ChatMessage[]): Promise<Report & { sources: Source[] }> {
+  const { angles: maxAngles, queriesPerAngle, pagesPerAngle, followUps, pagesPerFollowUp } = MODES.deep
+  const reader = new Reader(deps, PER_HOST.deep)
+  const extractSlot = limiter(EXTRACT_PARALLEL)
+  let searchError: unknown
+  let found = 0
 
-    // extract (deep) or keyword passages (normal)
-    let extracted = 0
-    const facts = extract
-      ? await pool(pages, EXTRACT_PARALLEL, async (page) => {
-          deps.progress({ stage: 'extract', round, done: extracted, total: pages.length })
-          const got = await askJson(deps, 'extract', extractMessages(topic, page), toFacts)
-          extracted++
-          // A model that cannot answer in shape still leaves the page's opening as evidence; "not relevant" drops it.
-          return got ?? [page.text.slice(0, FALLBACK_CHARS)]
-        })
-      : pages.map((page) => [passages(page.text, topic)])
-    pages.forEach((page, i) => {
-      if (facts[i].length) sources.push({ n: sources.length + 1, url: page.url, title: page.title.slice(0, 300), text: facts[i].join('\n') })
+  // 1. The lead plans the angles. A model that cannot plan still gets the question searched as it is, by one agent.
+  deps.progress({ stage: 'plan', round: 0, done: 0, total: 1 })
+  const plan = await askJson(deps, 'plan', anglesMessages(question, history), (v) => {
+    const angles = toAngles(v, maxAngles, queriesPerAngle)
+    return angles ? { angles, standalone: toStandalone(v) } : undefined
+  })
+  const topic = plan?.standalone ?? question
+  const angles = plan?.angles ?? [{ focus: topic.slice(0, QUERY_MAX), queries: [topic.slice(0, QUERY_MAX)] }]
+
+  /** One agent: searches its queries, reads its share of pages, extracts the facts for its focus. */
+  const agent = async (focus: string, queries: string[], pages: number, extra: Picked[] = []): Promise<{ page: Page; facts: string[] }[]> => {
+    const results = [...extra, ...(await reader.search(queries, (e) => (searchError ??= e)))]
+    found += results.length
+    const read = await reader.read(results, pages, () => {})
+    return pool(read, read.length, async (page) => {
+      const facts = await extractSlot(() => askJson(deps, 'extract', extractMessages(topic, page, focus), toFacts))
+      // A model that cannot answer in shape still leaves the page's opening as evidence; "not relevant" drops it.
+      return { page, facts: facts ?? [page.text.slice(0, FALLBACK_CHARS)] }
     })
   }
-  if (!sources.length) {
-    if (!found && searchError) throw searchError
-    throw new ResearchError(found ? 'noSources' : 'noResults')
+
+  /** A wave of agents at once; their pages become sources in agent order, so numbering does not depend on timing. */
+  const sources: Source[] = []
+  const wave = async (round: number, jobs: { focus: string; queries: string[]; pages: number; extra?: Picked[] }[]) => {
+    // `done` is 0-based like the other stages (the app shows done + 1): -1 = no agent finished yet.
+    let done = -1
+    deps.progress({ stage: 'explore', round, done, total: jobs.length })
+    const results = await Promise.all(
+      jobs.map(async (j) => {
+        const r = await agent(j.focus, j.queries, j.pages, j.extra)
+        deps.progress({ stage: 'explore', round, done: ++done, total: jobs.length })
+        return r
+      })
+    )
+    for (const { page, facts } of results.flat()) {
+      if (facts.length) sources.push({ n: sources.length + 1, url: page.url, title: page.title, text: facts.join('\n') })
+    }
   }
 
-  // synthesize
+  // 2. First wave: one agent per angle; pages the user linked go to the first agent.
+  const linked = userUrls(question).map((url) => ({ url, title: '' }))
+  await wave(
+    0,
+    angles.map((a, i) => ({ focus: a.focus, queries: a.queries, pages: pagesPerAngle + (i === 0 ? linked.length : 0), extra: i === 0 ? linked : [] }))
+  )
+  if (!sources.length) nothingFound(found, searchError)
+
+  // 3. The lead reviews the merged claims: gaps to fill, claims to check, contradictions to report.
+  deps.progress({ stage: 'review', round: 0, done: 0, total: 1 })
+  const review = await askJson(deps, 'plan', reviewMessages(topic, angles, mergeClaims(sources)), (v) => toReview(v, followUps))
+
+  // 4. Second wave on what the review asked for (checks first: a doubtful number matters more than one more detail).
+  const jobs = [...(review?.checks ?? []).map((q) => ({ focus: `Check: ${q}`, q })), ...(review?.gaps ?? []).map((q) => ({ focus: q, q }))]
+    .slice(0, followUps)
+    .map(({ focus, q }) => ({ focus, queries: [q], pages: pagesPerFollowUp }))
+  if (jobs.length) await wave(1, jobs)
+
+  // 5. The report streams to the user; the analysis after the mark is folded by the app.
   deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
-  if (!extract) {
-    const answer = markdown(await deps.ask('synthesize', answerMessages(question, sources, history), true))
-    if (!answer) throw new ResearchError('badReport')
-    return { answer, sources }
-  }
-  const report = await askJson(deps, 'synthesize', synthesizeMessages(question, sources, history), toReport)
+  const report = splitReport(await deps.ask('synthesize', reportMessages(question, sources, review?.conflicts, history), true))
   if (!report) throw new ResearchError('badReport')
-  return { ...report, sources }
+  return { ...report, sources, unchecked: unsupportedNumbers(report.answer, sources), angles: angles.map((a) => a.focus) }
 }
 
 /** Citations of a report: only numbers of sources it was actually given. */

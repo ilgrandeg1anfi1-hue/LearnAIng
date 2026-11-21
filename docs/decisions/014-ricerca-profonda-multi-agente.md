@@ -1,0 +1,24 @@
+# 014 — Ricerca profonda multi-agente
+
+**Stato:** accettata (2026-11-21). Richiesta dell'utente "Studio e Ricerca", blocco 3: "raccolta parallela, fonti diversificate, deduplicazione, confronto e sintesi; realmente più completa, non una ricerca normale con più passaggi".
+
+**Contesto.** La Ricerca profonda della Fase 4 era la Ricerca normale ripetuta: un piano di query, pagine lette, fatti estratti, un secondo giro sulle "lacune", e un report in JSON. Copriva una sola linea di indagine. Molte pagine venivano dallo stesso sito, e i fatti ripetuti da più fonti contavano come fatti diversi. Le contraddizioni emergevano solo se il modello le notava nel prompt finale. Il report in JSON rompeva le formule LaTeX (`\f` e `\n` sono escape JSON) e arrivava tutto alla fine, senza streaming.
+
+**Decisione.** L'orchestrazione resta nel codice (ADR 002): gli "agenti" sono funzioni con un compito fisso, non modelli con strumenti. La pipeline (`deep()` in `src/main/research.ts`):
+1. **Piano per prospettive.** Il modello "capo" divide la domanda in 3–5 prospettive (`{focus, queries[2]}`): fondamenti, meccanismi, dati e numeri, storia e stato attuale, dibattiti, applicazioni. Le query variano formulazione, tipo di fonte e lingua (inglese e lingua della domanda). Se il piano non è valido dopo un tentativo di correzione, si usa un solo agente sulla domanda così com'è.
+2. **Un agente per prospettiva, in parallelo.** Ogni agente cerca le sue query, intercala i risultati, legge fino a 3 pagine ed estrae i fatti con il proprio focus nel prompt. Un `Reader` comune a tutta la corsa garantisce che nessuna pagina venga letta due volte e che ogni sito dia al massimo 2 pagine (1 nella Ricerca normale; il sito è host + porta). Limiti globali: 2 ricerche alla volta (SearXNG riceveva 10 query insieme e i motori rispondevano con CAPTCHA e sospensioni) e 4 chiamate di estrazione alla volta, qualunque sia il numero di agenti. Le fonti sono numerate in ordine di agente e non di arrivo, quindi la numerazione è deterministica.
+3. **Fusione nel codice.** `mergeClaims()` unisce i fatti quasi uguali (≥ 60% di radici comuni) in un'unica affermazione, sostenuta da più fonti; le affermazioni sostenute da più fonti vengono prima.
+4. **Revisione.** Il capo legge le affermazioni con i numeri delle fonti e restituisce `{gaps, checks, conflicts}`: query per le lacune, query per verificare affermazioni con una sola fonte o numeri dubbi, contraddizioni.
+5. **Seconda ondata.** Fino a 4 agenti, prima le verifiche e poi le lacune, con 1 query e 2 pagine ciascuno. Se la revisione non trova nulla, la seconda ondata si salta.
+6. **Report in Markdown, in streaming.** Si costruisce dalle fondamenta ai punti avanzati, con titoli, esempi, ripasso e domande di verifica. Le contraddizioni della revisione vengono passate al prompt. L'analisi delle fonti segue il separatore `<!-- analysis -->`: non si mostra durante lo streaming, e nel messaggio salvato resta piegata in `<details>`, insieme all'elenco delle prospettive esplorate.
+7. **Controllo deterministico dei numeri** (`unsupportedNumbers()`, anche nella Ricerca normale): ogni numero di almeno due cifre in una frase con citazione deve comparire in una delle fonti citate in quella frase. Formule, codice e numeri delle citazioni sono esclusi. I numeri non trovati compaiono in un avviso visibile sotto la risposta, non piegato.
+
+Ricerca normale: una pagina per sito e un filtro di pertinenza senza modello (`onTopic()`: almeno una radice della domanda, anche di tre lettere come "api"; se nessuna pagina supera il filtro, si tengono tutte).
+
+Router (`src/shared/router.ts`): i modelli piccoli (≤ 4B dal nome, `looksSmall()`) vanno in fondo. Prova reale: un qwen2.5:0.5b controllato veniva scelto prima di 50 modelli grandi mai controllati e scriveva report inutilizzabili. Il modello piccolo resta disponibile quando non c'è altro, con l'avviso dell'ADR 013.
+
+**Costo.** Circa 1 piano, 15–20 estrazioni, 1 revisione, 1 report e fino a 14 ricerche, contro circa 2 piani, 12 estrazioni e 1 report della versione precedente. Il tempo resta nell'ordine di 1–3 minuti, perché gli agenti lavorano in parallelo.
+
+**Alternative scartate.** Agenti con strumenti, cioè modelli che decidono cosa cercare e leggere: violano l'ADR 002 e la regola "il modello non ha strumenti", e i modelli gratuiti li seguono male. Deduplicazione con embedding: niente vector DB (ADR 003), e le radici bastano per riconoscere i fatti ripetuti quasi alla lettera. Report JSON con escape corretto: lo streaming conta di più per l'utente.
+
+**Limiti (`shortcut:`).** La fusione riconosce solo riformulazioni vicine, non parafrasi. Il controllo dei numeri lavora sulle cifre, quindi "3 milioni" contro "3.000.000" viene segnalato. La qualità dipende dal modello del capo: con un modello debole il piano ripiega su un solo agente. Con motori di ricerca gratuiti, molte ricerche in una corsa restano esposte ai blocchi anti-bot.

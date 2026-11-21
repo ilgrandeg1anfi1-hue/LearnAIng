@@ -47,7 +47,8 @@ describe('migrations', () => {
     expect(version(db)).toBe(migrations.length)
     expect(tables(db)).toEqual([
       'chats', 'chunks', 'chunks_fts', 'chunks_fts_config', 'chunks_fts_data', 'chunks_fts_docsize', 'chunks_fts_idx',
-      'citations', 'documents', 'messages', 'models', 'provider_keys', 'providers', 'search_engine', 'search_key', 'settings', 'sources'
+      'citations', 'courses', 'documents', 'messages', 'models', 'notes', 'provider_keys', 'providers', 'search_engine', 'search_key',
+      'settings', 'sources', 'units'
     ])
   })
 

@@ -1,17 +1,13 @@
-import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import type { Chat, Citation, Document, Message, Mode, Model, Progress, Settings, Source } from '../../preload'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import type { Chat, Citation, Course, CourseDetail, Document, Message, Mode, Model, Progress, Settings, Source, Unit, UnitStatus } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
-import { looksSmall } from '../../shared/reply'
+import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
 import { ranked, route } from '../../shared/router'
-import { renderMarkdown } from './markdown'
+import { unitStatuses } from '../../shared/study'
+import { CourseView, NewCourse } from './Course'
 import SettingsView from './Settings'
+import { BookIcon, PencilIcon, PlusIcon, Prose, TrashIcon } from './ui'
 import icon from '../../../build/icon.svg'
-
-// Memoized: every streamed delta or keystroke re-renders App, and re-parsing the whole thread each time made long chats lag.
-// `citeLabel`: name of the [n] buttons, with "{n}" left in for renderMarkdown to fill.
-const Prose = memo(function Prose({ content, citations = [], citeLabel }: { content: string; citations?: Citation[]; citeLabel?: string }) {
-  return <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(content, citations.map((c) => ({ n: c.n, source: c.document })), citeLabel) }} />
-})
 
 type Prefs = Required<Settings>
 const sendModes = ['chat', 'normal', 'deep'] as const
@@ -31,6 +27,15 @@ export default function App() {
   const [version, setVersion] = useState('')
   const [prefs, setPrefs] = useState<Prefs | null>(null)
   const [chats, setChats] = useState<Chat[]>([])
+  const [courses, setCourses] = useState<Course[]>([])
+  /** The course page shown in place of the chat ('new': the form to create one), or null for the chat. */
+  const [courseView, setCourseView] = useState<number | 'new' | null>(null)
+  /** The open chat is this topic of this course (ADR 015): the bar above the thread and the topic actions. */
+  const [topic, setTopic] = useState<{ unit: Unit; course: Course } | null>(null)
+  /** Assessment of the topic running (the thread shows it, Stop cancels it). */
+  const [assessing, setAssessing] = useState(false)
+  /** Answer just saved to the notes: its button says so. */
+  const [savedNote, setSavedNote] = useState<number | null>(null)
   const [currentId, setCurrentId] = useState<number | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState('')
@@ -73,6 +78,7 @@ export default function App() {
     window.api.getVersion().then(setVersion, onError)
     window.api.getSettings().then(setPrefs, onError)
     window.api.listChats().then(setChats, onError)
+    window.api.listCourses().then(setCourses, onError)
   }, [])
 
   // Settings may have changed the registry: reload it whenever the chat view comes back (and at startup).
@@ -137,11 +143,15 @@ export default function App() {
     focusRowButton(id, 'delete')
   }
 
-  async function openChat(id: number | null) {
+  /** `of`: the topic this chat belongs to; plain chats have none. */
+  async function openChat(id: number | null, of: { unit: Unit; course: Course } | null = null) {
     const seq = ++openSeq.current
     setEditing(null)
     setDeleting(null)
     setSettingsOpen(false)
+    setCourseView(null)
+    setTopic(of)
+    setSavedNote(null)
     setCurrentId(id)
     setModelId(chats.find((c) => c.id === id)?.model_id ?? null)
     setEvidence(null)
@@ -189,6 +199,77 @@ export default function App() {
       if (document.activeElement === document.body) composer.current?.focus()
       window.api.listChats().then(setChats, fail)
       window.api.listModels().then(setModels, fail) // the reply updated the model's check
+      if (topic) void refreshTopic().catch(fail)
+    }
+  }
+
+  const refreshCourses = () => window.api.listCourses().then(setCourses, fail)
+
+  function showCourse(view: number | 'new') {
+    setSettingsOpen(false)
+    setEditing(null)
+    setDeleting(null)
+    setCourseView(view)
+  }
+
+  async function openTopic(unit: Unit, detail: CourseDetail) {
+    try {
+      const chatId = await window.api.openUnit(unit.id)
+      await openChat(chatId, { unit, course: detail.course })
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  /** The topic's status and gaps after a change (first question, assessment, status set by hand). */
+  async function refreshTopic() {
+    if (!topic) return
+    const detail = await window.api.getCourse(topic.course.id)
+    const unit = detail?.units.find((u) => u.id === topic.unit.id)
+    if (detail && unit) setTopic({ unit, course: detail.course })
+    await refreshCourses()
+  }
+
+  async function setTopicStatus(status: UnitStatus) {
+    if (!topic) return
+    try {
+      await window.api.setUnitStatus(topic.unit.id, status)
+      await refreshTopic()
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  async function assess() {
+    if (!topic || currentId === null || sending) return
+    setSending(true)
+    setAssessing(true)
+    stick.current = true
+    try {
+      const message = await window.api.assessUnit(topic.unit.id)
+      if (message) setMessages((m) => [...m, message])
+      await refreshTopic()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setAssessing(false)
+      setSending(false)
+    }
+  }
+
+  /** An answer of a topic's chat kept among the course notes, titled after the topic and its first line. */
+  async function saveToNotes(m: Message) {
+    if (!topic) return
+    // The first line without Markdown marks: "## **Atomi**" → "Atomi".
+    const first = m.content.split('\n').find((l) => l.trim())?.replace(/[#>*_`]/g, '').replace(/^[-+\s]+/, '').trim() ?? ''
+    const title = [...`${topic.unit.title}${first ? ` — ${first}` : ''}`].slice(0, 200).join('')
+    try {
+      await window.api.addNote(topic.course.id, topic.unit.id, title, m.content)
+      setSavedNote(m.id)
+      setAnnouncement(t('course.noteSaved'))
+      setTimeout(() => setAnnouncement(''), 2000)
+    } catch (e) {
+      fail(e)
     }
   }
 
@@ -243,7 +324,8 @@ export default function App() {
   }
 
   function stop() {
-    if (pending) window.api.cancelMessage(pending.chatId).catch(fail)
+    const chatId = pending?.chatId ?? (assessing ? currentId : null)
+    if (chatId !== null) window.api.cancelMessage(chatId).catch(fail)
   }
 
   async function chooseModel(value: string) {
@@ -321,11 +403,49 @@ export default function App() {
           {t('chat.new')}
         </button>
 
+        <nav className="courses" aria-label={t('course.list')}>
+          <div className="section-head">
+            <h2>
+              <BookIcon />
+              {t('course.list')}
+            </h2>
+            <button
+              className="icon"
+              aria-label={t('course.new')}
+              title={t('course.new')}
+              aria-current={courseView === 'new' ? 'page' : undefined}
+              onClick={() => showCourse('new')}
+              disabled={sending}
+            >
+              <PlusIcon />
+            </button>
+          </div>
+          {courses.length === 0 ? (
+            <p className="muted">{t('course.none')}</p>
+          ) : (
+            <ul>
+              {courses.map((c) => {
+                const current = !settingsOpen && (courseView === c.id || (courseView === null && topic?.course.id === c.id))
+                return (
+                  <li key={c.id} className={current ? 'active' : undefined}>
+                    <button className="open" aria-current={current ? 'page' : undefined} onClick={() => showCourse(c.id)} disabled={sending}>
+                      <span>{c.title}</span>
+                      <span className="count" aria-label={t('course.progress', { understood: String(c.understood), topics: String(c.topics) })}>
+                        {c.understood}/{c.topics}
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </nav>
+
         <nav className="history" aria-label={t('chat.history')}>
           {chats.length === 0 && <p className="muted">{t('chat.none')}</p>}
           <ul>
             {chats.map((c) => (
-              <li key={c.id} className={deleting === c.id ? 'confirming' : c.id === currentId ? 'active' : undefined}>
+              <li key={c.id} className={deleting === c.id ? 'confirming' : c.id === currentId && courseView === null && !settingsOpen ? 'active' : undefined}>
                 {deleting === c.id ? (
                   <div
                     className="confirm-delete"
@@ -360,7 +480,7 @@ export default function App() {
                   <>
                     <button
                       className="open"
-                      aria-current={c.id === currentId ? 'page' : undefined}
+                      aria-current={c.id === currentId && courseView === null && !settingsOpen ? 'page' : undefined}
                       onClick={() => openChat(c.id)}
                       disabled={sending}
                     >
@@ -444,11 +564,52 @@ export default function App() {
 
         {settingsOpen ? (
           <SettingsView t={t} onClose={() => setSettingsOpen(false)} onError={fail} />
+        ) : courseView === 'new' ? (
+          <NewCourse
+            t={t}
+            onError={fail}
+            onCreated={(detail) => {
+              void refreshCourses()
+              setCourseView(detail.course.id)
+            }}
+          />
+        ) : courseView !== null ? (
+          <CourseView
+            key={courseView}
+            courseId={courseView}
+            t={t}
+            onOpenTopic={(unit, detail) => void openTopic(unit, detail)}
+            onDeleted={() => {
+              void refreshCourses()
+              if (topic) setTopic(null)
+              void openChat(null)
+            }}
+            onChanged={() => void refreshCourses()}
+            onError={fail}
+          />
         ) : (
           <>
             <p className="sr-only" aria-live="polite">
               {announcement}
             </p>
+            {topic && (
+              <header className="topic-bar">
+                <button className="back" onClick={() => showCourse(topic.course.id)} disabled={sending}>
+                  {t('course.back', { title: topic.course.title })}
+                </button>
+                <h1>{topic.unit.title}</h1>
+                <label>
+                  {t('course.statusLabel')}
+                  <select value={topic.unit.status} onChange={(e) => void setTopicStatus(e.target.value as UnitStatus)} disabled={sending}>
+                    {unitStatuses.map((s) => (
+                      <option key={s} value={s}>
+                        {t(`course.status.${s}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </header>
+            )}
             {/* The evidence panel covers the thread only, never the composer. */}
             <div className="stage">
               <section
@@ -461,7 +622,17 @@ export default function App() {
                 }}
               >
                 <div className="column">
-                  {messages.length === 0 && !live ? (
+                  {messages.length === 0 && !live && topic ? (
+                    <div className="welcome topic-intro">
+                      <h2>{topic.unit.title}</h2>
+                      {topic.unit.summary && <p>{topic.unit.summary}</p>}
+                      <div className="study" role="group" aria-label={t('study.label')}>
+                        <button type="button" disabled={sending || !ready} onClick={() => void send(t('course.startPrompt'))}>
+                          {t('course.start')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : messages.length === 0 && !live ? (
                     <Welcome key={currentId ?? 'new'} titles={t('welcome.title')} subtitle={t('welcome.subtitle')} />
                   ) : (
                     messages.map((m) =>
@@ -476,6 +647,11 @@ export default function App() {
                           <Prose content={m.content} citations={m.citations} citeLabel={t('cite.open')} />
                           {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
                           <ReplyNotes message={m} t={t} />
+                          {topic && (
+                            <button type="button" className="save-note quiet" onClick={() => void saveToNotes(m)} disabled={savedNote === m.id}>
+                              {t(savedNote === m.id ? 'course.noteSaved' : 'course.saveNote')}
+                            </button>
+                          )}
                         </article>
                       )
                     )
@@ -488,7 +664,25 @@ export default function App() {
                           {t(`study.${k}`)}
                         </button>
                       ))}
+                      {topic && (
+                        <>
+                          <button type="button" disabled={sending || !ready} onClick={() => void send(t('course.quizPrompt'))}>
+                            {t('course.quiz')}
+                          </button>
+                          <button type="button" disabled={sending || !ready} onClick={() => void assess()}>
+                            {t('course.assess')}
+                          </button>
+                        </>
+                      )}
                     </div>
+                  )}
+                  {assessing && (
+                    <article className="message assistant" aria-busy="true">
+                      <h2 className="sr-only">{t('role.assistant')}</h2>
+                      <p className="progress" role="status">
+                        {t('course.assessing')}
+                      </p>
+                    </article>
                   )}
                   {live && (
                     <>
@@ -499,7 +693,7 @@ export default function App() {
                       <article className="message assistant" aria-busy="true">
                         <h2 className="sr-only">{t('role.assistant')}</h2>
                         {live.answer ? (
-                          <Prose content={live.answer} />
+                          <Prose content={live.answer.split(ANALYSIS_MARK)[0]} />
                         ) : live.progress ? (
                           <p className="progress" role="status">
                             {t(`research.${live.progress.stage}`, { done: String(live.progress.done + 1), total: String(live.progress.total) })}
@@ -745,13 +939,6 @@ function CloseIcon() {
   )
 }
 
-function PlusIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M8 3v10M3 8h10" />
-    </svg>
-  )
-}
 
 function ArrowUpIcon() {
   return (
@@ -774,22 +961,6 @@ function GearIcon() {
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <circle cx="8" cy="8" r="2.2" />
       <path d="M8 1.8v1.6M8 12.6v1.6M14.2 8h-1.6M3.4 8H1.8M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1M12.4 12.4l-1.1-1.1M4.7 4.7 3.6 3.6" />
-    </svg>
-  )
-}
-
-function PencilIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M10.5 2.5l3 3L6 13H3v-3z" />
-    </svg>
-  )
-}
-
-function TrashIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" />
     </svg>
   )
 }

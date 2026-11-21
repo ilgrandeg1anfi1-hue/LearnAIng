@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Studio e Ricerca (blocchi 2–4): completato** (2026-11-21, versione 0.5.0, branch `studio-ricerca`). Qualità e resa (ADR 013), Ricerca profonda multi-agente (ADR 014), percorsi di studio (ADR 015). Verifica completa verde: `npm run lint`; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati; `npm run dist:local` verde. Verificato con i mock; prove dal vivo con modelli reali ancora da fare (vedi Prossimi passi). Tag `v0.5.0` (locale, non pushato).
+
 **Fase 4 — Research Engine: completata** (2026-11-21, versione 0.4.0, branch `fase4`). Verifica di fine fase verde (vedi "Verifica di chiusura Fase 4"). Chiusa con limiti noti (`docs/fase4-problemi-aperti.md`). Tag `v0.4.0-fase4` (locale, non pushato). Prossimo: piano "Studio e Ricerca" (qualità e resa → Ricerca profonda multi-agente → sistema di apprendimento).
 
 **Fase 3 — Documenti: completata** (2026-11-21, versione 0.3.0, branch `fase3` creato da `verify/store-msix`). Verifica di fine fase verde (vedi "Verifica di chiusura Fase 3"). Tag `v0.3.0-fase3` (locale, non pushato). Prossima: **Fase 4 — Research Engine (Normale, Profonda)**.
@@ -217,13 +219,26 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - **Verifica:** `npm run lint` verde; `npm test` **291 passati**; `npm run test:e2e` **16 passati, 3 saltati**.
 - **Limiti:** diagrammi non disegnati (scelta: niente Mermaid); lingua riconosciuta solo IT/EN; dimensione del modello solo dal nome; il report della Ricerca profonda è ancora JSON (LaTeX con backslash da raddoppiare): risolto nel blocco 3.
 
+## Studio e Ricerca — blocco 3: Ricerca profonda multi-agente (2026-11-21, ADR 014)
+- `deep()` in `src/main/research.ts`: piano per prospettive (`anglesMessages`, `toAngles`) → un agente per prospettiva in parallelo (`Reader` comune: niente pagine ripetute, max 2 per sito, 2 ricerche e 4 estrazioni alla volta) → `mergeClaims()` (deduplica nel codice) → revisione (`reviewMessages`, `toReview`: lacune, verifiche, contraddizioni) → seconda ondata (max 4 agenti) → report Markdown in streaming (`reportMessages`, `splitReport`, separatore `ANALYSIS_MARK` in `src/shared/reply.ts`) → `unsupportedNumbers()`.
+- Ricerca normale: una pagina per sito, filtro `onTopic()`, stesso controllo dei numeri. Router: modelli piccoli in fondo.
+- Nuove fasi di avanzamento `explore` e `review`; nel messaggio salvato: avviso dei numeri non trovati (visibile), analisi e prospettive esplorate (piegate).
+- **Verifica:** `npm run lint` verde; `npm test` **296 passati**; `npm run test:e2e` **16 passati, 3 saltati**.
+- **Prova dal vivo non conclusa (2026-11-21):** la pipeline gira con i servizi reali (5 prospettive pianificate, agenti, revisione, report). Una corsa di qualità non è stata possibile per cause esterne: FREELLMAPI rispondeva 502/429/timeout su nemotron, glm-5.3 e glm-5.3-flash, e SearXNG aveva duckduckgo in CAPTCHA e Google CSE sospeso per troppe richieste. Le prime prove hanno trovato due difetti reali, ora corretti: Automatico sceglieva qwen2.5:0.5b, e 10 ricerche simultanee facevano scattare i blocchi dei motori. Da ripetere quando i servizi tornano disponibili.
+
+## Studio e Ricerca — blocco 4: percorsi di studio (2026-11-21, ADR 015)
+- Progetto e funzionalità essenziali in ADR 015 (cosa è stato scartato e perché). Dati: migrazione 9 (`courses`, `units`, `notes`); logica pura in `src/main/study.ts` (struttura, contesto del percorso, valutazione) e `src/shared/study.ts` (`nextUnit`, `topicsInOrder`); IPC `courses:*`, `units:*`, `notes:*`; UI in `src/renderer/src/Course.tsx` (nuovo percorso, pagina del percorso) e in `App.tsx` (sezione Percorsi nella barra laterale, barra dell'argomento con stato, Inizia l'argomento, Verificami, Valuta, Salva negli appunti). `Prose` e icone spostate in `src/renderer/src/ui.tsx`.
+- **Verifica:** `npm run lint` verde; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati (nuovo `e2e/courses.spec.ts`, contrasto delle nuove viste in `e2e/theme.spec.ts`); `npm run dist:local` verde.
+- **Limiti:** valutazione affidata al modello, sugli ultimi scambi della chat; il contesto del percorso arriva solo alla modalità Chat (Ricerca e Ricerca profonda in un argomento usano solo la cronologia); niente ripetizione dilazionata, riordino o esportazione dei percorsi (scartati in ADR 015); non provato dal vivo con un modello reale (servizi esterni instabili, vedi blocco 3).
+
 ## Verifica di chiusura Fase 4 (2026-11-21)
 - `npm run lint` verde; `npm test` **277 passati**; `npm run test:e2e` **13 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` verde; gitleaks dall'hook pre-commit.
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
 
 ## Prossimi passi
-- Piano "Studio e Ricerca" (richiesta dell'utente del 2026-11-21), in ordine: (1) qualità e resa: formule matematiche e chimiche, tema scuro, lingua, avviso di ripiego del modello, streaming; (2) Ricerca profonda multi-agente; (3) sistema di apprendimento persistente (argomenti, capitoli, progressi, materiali).
-- Ripetere la Ricerca profonda dal vivo con un modello grande quando il gateway torna disponibile.
+- Piano "Studio e Ricerca" (richiesta dell'utente del 2026-11-21): blocchi 2 (qualità e resa), 3 (Ricerca profonda multi-agente) e 4 (percorsi di studio) fatti e verificati con i mock.
+- Prova dal vivo dei percorsi di studio con un modello grande: qualità della struttura generata, della guida del tutor e della valutazione.
+- Ripetere la Ricerca profonda dal vivo (blocco 3) con un modello grande quando FREELLMAPI e i motori di SearXNG tornano disponibili; valutare copertura, contraddizioni trovate e falsi allarmi del controllo dei numeri.
 - Prova a mano della Fase 3 con un modello reale: allegare un PDF/DOCX e controllare che le citazioni `[n]` puntino al passaggio giusto.
 - Facoltativo: prova dal vivo con un endpoint `https` diretto (es. OpenRouter, modelli gratuiti) e, se disponibile, con una chiave Anthropic.
 - Fase 4 — Research Engine (Normale, Profonda): `SearchProvider` (Brave/Tavily + SearXNG), fetch con SSRF guard, Readability, pipeline a stati, progressi in UI, fonti salvate per chat.
