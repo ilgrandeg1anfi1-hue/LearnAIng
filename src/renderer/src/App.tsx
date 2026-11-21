@@ -109,7 +109,7 @@ export default function App() {
   if (!prefs) return null
   const t = (key: Key, vars?: Record<string, string>) => translate(prefs.language, key, vars)
   const enabled = models.filter((m) => m.enabled)
-  const auto = route(enabled, 'chat')
+  const auto = route(enabled, 'chat', documents.length > 0)
   /** The model the next message goes to: the one picked by hand, else the automatic choice. */
   const ready = enabled.find((m) => m.id === modelId) ?? auto
   const live = pending?.chatId === currentId ? pending : null

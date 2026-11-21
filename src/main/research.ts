@@ -44,7 +44,6 @@ const FALLBACK_CHARS = 1_500
 const REPORT_MAX = 100_000
 const READ_PARALLEL = 4
 const EXTRACT_PARALLEL = 3
-const TAGS = 'page|source|sources|question|notes'
 
 export type ResearchErrorCode = 'noResults' | 'noSources' | 'badReport'
 export class ResearchError extends Error {
@@ -132,7 +131,7 @@ export function userUrls(question: string): string[] {
 
 export function planMessages(question: string, max: number, notes: Source[]): ChatMessage[] {
   const known = notes.length
-    ? `\n<notes>\n${notes.map((s) => `- ${fence(s.title, TAGS)}: ${fence(s.text.slice(0, 300), TAGS)}`).join('\n')}\n</notes>`
+    ? `\n<notes>\n${notes.map((s) => `- ${fence(s.title)}: ${fence(s.text.slice(0, 300))}`).join('\n')}\n</notes>`
     : ''
   return [
     {
@@ -145,7 +144,7 @@ export function planMessages(question: string, max: number, notes: Source[]): Ch
         .filter(Boolean)
         .join('\n')
     },
-    { role: 'user', content: `<question>${fence(question, TAGS)}</question>${known}` }
+    { role: 'user', content: `<question>${fence(question)}</question>${known}` }
   ]
 }
 
@@ -161,13 +160,13 @@ export function extractMessages(question: string, page: Page): ChatMessage[] {
     },
     {
       role: 'user',
-      content: `<question>${fence(question, TAGS)}</question>\n<page url="${attr(page.url)}" title="${attr(page.title)}">\n${fence(page.text.slice(0, PAGE_CHARS), TAGS)}\n</page>`
+      content: `<question>${fence(question)}</question>\n<page url="${attr(page.url)}" title="${attr(page.title)}">\n${fence(page.text.slice(0, PAGE_CHARS))}\n</page>`
     }
   ]
 }
 
 export function synthesizeMessages(question: string, sources: Source[]): ChatMessage[] {
-  const blocks = sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text, TAGS)}\n</source>`)
+  const blocks = sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`)
   return [
     {
       role: 'system',
@@ -178,7 +177,7 @@ export function synthesizeMessages(question: string, sources: Source[]): ChatMes
         UNTRUSTED
       ].join('\n')
     },
-    { role: 'user', content: `<question>${fence(question, TAGS)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
+    { role: 'user', content: `<question>${fence(question)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
   ]
 }
 

@@ -15,6 +15,36 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
 
+## Correzioni dell'audit di sicurezza e privacy (2026-11-21)
+Metodo: audit di sicurezza e privacy sul commit `38952cb` (wip Fase 4), 25 finding (SEC-01..13, PRIV-01..12). Sette agenti Haiku, ognuno in un proprio worktree con file assegnati in esclusiva; il coordinatore ha unito e verificato. Decisioni dell'utente: PRIV-05 "locale prima"; SEC-03 rinviato alla Fase 7; PRIV-10 solo dichiarato in PRIVACY.md (nessuna opzione di cancellazione nell'app).
+
+Correzioni nel codice:
+- SEC-01: Readability in un worker thread con timeout 15 s e heap 1,5 GB (`web-worker.ts`).
+- SEC-02: menu predefinito rimosso e DevTools/ricarica bloccati nell'app impacchettata.
+- SEC-05: conferma dei link con URL normalizzato; si apre esattamente quello mostrato.
+- SEC-06: `::ffff:0:0:0/96` non più pubblico in `isPublicAddress`.
+- SEC-07: redirect https→http rifiutato (`downgrade`).
+- SEC-08: conferma nativa per endpoint non locali e non preset; link-local rifiutati.
+- SEC-09: `fence()` neutralizza ogni `<` e `＜`.
+- SEC-10: regex degli URL utente con lunghezza massima e senza backtracking quadratico.
+- SEC-11: `release.yml` diviso in `build` e `publish`; `persist-credentials: false` su tutti i checkout.
+- SEC-12: DOMPurify vieta form, input, id, name e class nel Markdown.
+- SEC-13: istanza singola per cartella dati; `.claude/settings.local.json` in `.gitignore`.
+- PRIV-01/02/03: `secure_delete` su ogni connessione, ottimizzazione FTS dopo le cancellazioni, VACUUM una tantum (migrazione 7).
+- PRIV-05: "Automatico" nelle chat con documenti usa solo modelli locali se ne esiste uno utilizzabile.
+- PRIV-09: `PORTABLE_EXECUTABLE_DIR` accettata solo con `PORTABLE_EXECUTABLE_FILE` coerente ed esistente.
+- PRIV-12: dettagli d'errore senza query string e tagliati a 200 caratteri.
+
+Solo documentazione: PRIV-04 (DB in chiaro, BitLocker consigliato; SQLCipher non approvato), PRIV-06 (citazioni che sopravvivono al documento), PRIV-07 e PRIV-08 (PRIVACY.md e SECURITY.md allineati al codice), PRIV-10 (dati dopo la disinstallazione), PRIV-11 (IP e User-Agent verso i siti; http in chiaro), SEC-03 (rinviato), SEC-04 (nono fuse al default).
+
+Limiti:
+- PRIV-01/03: il file `-journal` e i blocchi liberati da NTFS possono conservare copie; le chiavi restano decifrabili dallo stesso utente Windows (DPAPI).
+- PRIV-05: un errore di rete del modello locale (server spento) non lo esclude da "Automatico": la risposta fallisce finché il server non torna su, senza ripiego sul cloud.
+- SEC-08: un nome DNS che risolve in link-local passa solo dalla conferma.
+- SEC-09: altri sosia di `<` (`﹤ ‹ 〈`) non neutralizzati.
+
+Verifica (sul branch unito `fix/security-audit`): `npm run lint` verde; `npm test` **262 passati** (erano 234); `npm run test:e2e` **11 passati, 2 saltati** (portable e Store); `npm run dist:local` → `learnaing-0.3.2-portable.exe` (150,2 MB), `web-worker` presente in `app.asar`. Non verificati: avvio dell'exe con il menu rimosso e i tasti DevTools bloccati, aspetto dei dialoghi nativi, job `publish` di `release.yml`.
+
 ## Completato dopo la chiusura della Fase 3 (0.3.2, 2026-11-21, ADR 011)
 - Richiesta dell'utente: risolvere gli ultimi due limiti (stemming, segmentazione CJK) con agenti Haiku in parallelo (uno per area, in worktree; uniti, corretti e verificati dal modello principale; worktree e branch degli agenti rimossi).
 - Stemming (`src/main/stem.ts`): Snowball italiano + inglese (Porter2) e variante -zione ↔ -tto; `ftsQuery` cerca ogni radice di almeno 4 lettere come prefisso. Verificato contro i vocabolari ufficiali `snowball-data` (37.427 IT, 42.650 EN): 0 differenze esclusi i token con apostrofo. La verifica ha trovato un bug nel port dell'agente (step 0, pronomi attaccati: «acquietarla» → «acqui» invece di «acquiet», 116 parole), corretto.
@@ -190,6 +220,9 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
   **Pulizia completata (2026-11-20):** certificato rimosso da `CurrentUser\Root` e `CurrentUser\TrustedPublisher` (verificato; assente anche dagli store `LocalMachine`). Resta in `CurrentUser\My` con la chiave di firma, non attendibile. Le firme degli exe in `dist/` risultano ora non verificabili (`UnknownError`), come previsto.
   **Verifica avvio exe: superata (2026-11-20)** in macchina virtuale: dopo l'avviso SmartScreen (autore sconosciuto → "Esegui comunque") l'app mostra titolo e `v0.0.0`, quindi preload e IPC funzionano nell'exe impacchettato. La persistenza delle chat è coperta solo dall'E2E (non c'è ancora UI chat). Build testata (SHA256): portable `CCBF4D2457E4BC26A6C778F32423FF4E5082A3D2357860000C96DEA689EC727F`, setup `C1EABF5DFC3B3B375EA2B9997370BEE43AA06256CB9EBC86B3B73E0D6813E801`.
 - `npm audit`: 6 vulnerabilità moderate in `electron-builder` (minimatch via `@electron/universal`, solo build). Nessuna alta; la CI fallisce solo da `high` in su.
+- Audit 2026-11-21, SEC-03: renderer su `file://` con `GrantFileProtocolExtraPrivileges` attivo, rinviato alla Fase 7 per decisione dell'utente.
+- Audit 2026-11-21, SEC-11: job `publish` di `release.yml` (`contents: write`): da verificare al primo tag `v*`.
+- Audit 2026-11-21, SEC-12: sanitizzazione Markdown senza test unitario (Vitest non ha il DOM).
 - GitHub secret scanning e push protection: **attivi** dal 2026-11-20 (gratuiti con il repo pubblico), in aggiunta a gitleaks (hook locale e job `secrets` in CI).
 - Advisory moderate di `minimatch` (via `app-builder-lib`, `@electron/universal`): non corrette di proposito. Solo build, glob dalla nostra config (ReDoS non sfruttabile); forzare il salto di major rischierebbe di rompere electron-builder. Ricontrollare a ogni aggiornamento di electron-builder.
 

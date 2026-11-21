@@ -2,6 +2,28 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
+## [Non rilasciato]
+### Sicurezza
+- SEC-01: Readability gira in un worker thread con timeout di 15 s e limite di memoria; una pagina che non si legge in tempo viene saltata invece di bloccare l'app.
+- SEC-02: nell'app impacchettata niente menu predefinito di Electron; DevTools e tasti di ricarica (F5, F12, Ctrl+R, Ctrl+Shift+I/J/C) bloccati.
+- SEC-05: il dialogo di conferma dei link mostra host e URL normalizzato (IDN in punycode) e apre esattamente quello.
+- SEC-06: l'indirizzo SIIT `::ffff:0:0:0/96` non è più considerato pubblico.
+- SEC-07: redirect da https a http rifiutati.
+- SEC-08: provider e motore di ricerca verso host non locali e non preset chiedono conferma in un dialogo nativo; host link-local rifiutati.
+- SEC-09: il testo non fidato nei prompt neutralizza ogni `<` (anche `＜`), non solo i tag noti.
+- SEC-10: regex degli URL utente con lunghezza massima e senza backtracking quadratico.
+- SEC-11: release CI diviso in `build` (sola lettura) e `publish` (scrittura solo per la release); checkout senza credenziali persistite.
+- SEC-12: Markdown sanitizzato senza form, input, id, name e class (le checkbox delle task list non compaiono più).
+- SEC-13: una sola istanza per cartella dati; `.claude/settings.local.json` in `.gitignore`.
+
+### Privacy
+- PRIV-01: `secure_delete` attivo su ogni connessione; VACUUM una tantum sui database esistenti all'aggiornamento, per i residui di chat e documenti.
+- PRIV-02: indice di ricerca ottimizzato dopo l'eliminazione di chat e documenti.
+- PRIV-03: i residui delle chiavi API rimosse vengono azzerati da `secure_delete` (limite DPAPI documentato in PRIVACY.md).
+- PRIV-05: nelle chat con documenti "Automatico" usa solo modelli locali se ne esiste uno utilizzabile, senza ripiegare sul cloud.
+- PRIV-09: `PORTABLE_EXECUTABLE_DIR` accettata solo con `PORTABLE_EXECUTABLE_FILE` coerente ed esistente.
+- PRIV-12: dettagli d'errore di provider e motori di ricerca senza query string e fragment, tagliati a 200 caratteri.
+
 ## [0.3.2] - 2026-11-21
 ### Aggiunto
 - Stemming nella ricerca dei documenti: stemmer Snowball italiano e inglese al posto del taglio delle ultime lettere, più la famiglia -zione/-tto («eruzione» trova «eruttato», «protetto» trova «protezione») (ADR 011).

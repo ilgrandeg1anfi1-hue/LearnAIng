@@ -11,7 +11,6 @@ const TURNS = 6
 const TURN_MAX = 600
 const KEYWORDS_MAX = 500
 const RRF_K = 60
-const TAGS = 'conversation|turn|question'
 
 const SYSTEM = [
   "You write search keywords for a full-text (BM25) index over the user's documents.",
@@ -21,8 +20,8 @@ const SYSTEM = [
 ].join('\n')
 
 export function rewriteMessages(turns: Turn[], question: string): ChatMessage[] {
-  const shown = turns.slice(-TURNS).map((t) => `<turn role="${t.role}">${fence(t.content.slice(0, TURN_MAX), TAGS)}</turn>`)
-  const user = `<conversation>\n${shown.join('\n')}\n</conversation>\n<question>${fence(question, TAGS)}</question>`
+  const shown = turns.slice(-TURNS).map((t) => `<turn role="${t.role}">${fence(t.content.slice(0, TURN_MAX))}</turn>`)
+  const user = `<conversation>\n${shown.join('\n')}\n</conversation>\n<question>${fence(question)}</question>`
   return [
     { role: 'system', content: SYSTEM },
     { role: 'user', content: user }

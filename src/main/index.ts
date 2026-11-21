@@ -327,7 +327,7 @@ app.on('before-quit', () => {
 
 app.whenReady().then(() => {
   if (!gotLock) return // second instance: quitting, must not open the database
-  Menu.setApplicationMenu(null)
+  if (app.isPackaged) Menu.setApplicationMenu(null) // dev keeps the default menu for DevTools
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
   // The app downloads nothing: a `download` link in model output must not save files behind the link confirmation.
@@ -518,7 +518,8 @@ app.whenReady().then(() => {
   // Changing the engine drops its key (see setSearchEngine): a key never goes to an endpoint it was not entered for.
   handle('search:set', (a) => a.length === 1 && (a[0] === null || isSearchInput(a[0])), async (input, sender) => {
     const engine = input as SearchInput | null
-    if (engine) await checkEndpoint(engine.base_url, Object.values(searchPresets).map((p) => p.base_url), sender as WebContents)
+    // Re-saving the confirmed endpoint (e.g. another setting changed) does not ask again.
+    if (engine && engine.base_url !== getSearchEngine(db)?.base_url) await checkEndpoint(engine.base_url, Object.values(searchPresets).map((p) => p.base_url), sender as WebContents)
     setSearchEngine(db, engine)
   })
   // One-way, like the providers' keys.
