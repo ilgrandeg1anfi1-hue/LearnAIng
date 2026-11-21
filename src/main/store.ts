@@ -143,8 +143,13 @@ export const migrations = [
      title TEXT NOT NULL,
      text TEXT NOT NULL,
      PRIMARY KEY (message_id, n)
-   );`
+   );`,
+  // 7: no schema change. openDb VACUUMs once when it upgrades to this version (see VACUUM_VERSION).
+  '-- no schema change: VACUUM on upgrade, see openDb'
 ]
+
+/** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
+const VACUUM_VERSION = 7
 
 /**
  * Runs `fn` in a write transaction. IMMEDIATE takes the write lock up front, so a second instance waits (busy timeout)
@@ -194,7 +199,12 @@ export function openDb(file: string): DatabaseSync {
   try {
     // Cascades (chat messages, provider keys and models) depend on this; set it explicitly rather than rely on the default.
     db.exec('PRAGMA foreign_keys = ON')
+    // Per connection, so set on every open: deleted content is overwritten with zeros instead of left in free space.
+    db.exec('PRAGMA secure_delete = ON')
+    const before = Number(db.prepare('PRAGMA user_version').get()?.user_version)
     migrate(db)
+    // Secure deletion only reaches pages written from now on: VACUUM rewrites the file without the old free pages.
+    if (before > 0 && before < VACUUM_VERSION) db.exec('VACUUM')
   } catch (e) {
     db.close()
     throw e
@@ -215,9 +225,17 @@ export function renameChat(db: DatabaseSync, id: number, title: string): void {
   db.prepare('UPDATE chats SET title = ? WHERE id = ?').run(title, id)
 }
 
-/** Messages go with the chat (ON DELETE CASCADE). */
+/** The FTS index keeps a deleted chunk's terms until its segments merge; optimize merges them now. */
+function optimizeIndex(db: DatabaseSync): void {
+  db.exec("INSERT INTO chunks_fts (chunks_fts) VALUES ('optimize')")
+}
+
+/** Messages go with the chat (ON DELETE CASCADE), and so do its documents' chunks. */
 export function deleteChat(db: DatabaseSync, id: number): void {
-  db.prepare('DELETE FROM chats WHERE id = ?').run(id)
+  transaction(db, () => {
+    db.prepare('DELETE FROM chats WHERE id = ?').run(id)
+    optimizeIndex(db)
+  })
 }
 
 export function listMessages(db: DatabaseSync, chatId: number): Message[] {
@@ -276,7 +294,10 @@ export function addDocument(
 
 /** Its chunks go with it (and out of the index); citations already saved in answers stay. */
 export function deleteDocument(db: DatabaseSync, id: number): void {
-  db.prepare('DELETE FROM documents WHERE id = ?').run(id)
+  transaction(db, () => {
+    db.prepare('DELETE FROM documents WHERE id = ?').run(id)
+    optimizeIndex(db)
+  })
 }
 
 /** Best chunks of one chat's documents for an FTS5 query (BM25); an empty query finds nothing. */
