@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { Chat, Message, Model, Settings } from '../../preload'
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import type { Chat, Citation, Document, Message, Model, Settings } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { route } from '../../shared/router'
 import { renderMarkdown } from './markdown'
@@ -7,8 +7,9 @@ import SettingsView from './Settings'
 import icon from '../../../build/icon.svg'
 
 // Memoized: every streamed delta or keystroke re-renders App, and re-parsing the whole thread each time made long chats lag.
-const Prose = memo(function Prose({ content }: { content: string }) {
-  return <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }} />
+// `citeLabel`: name of the [n] buttons, with "{n}" left in for renderMarkdown to fill.
+const Prose = memo(function Prose({ content, citations = [], citeLabel }: { content: string; citations?: Citation[]; citeLabel?: string }) {
+  return <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(content, citations.map((c) => c.n), citeLabel) }} />
 })
 
 type Prefs = Required<Settings>
@@ -37,6 +38,11 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   /** Model picked by hand for the open chat (or the next new one); null = automatic. */
   const [modelId, setModelId] = useState<number | null>(null)
+  /** Documents of the open chat. */
+  const [documents, setDocuments] = useState<Document[]>([])
+  /** Citation shown in the evidence panel, and the [n] button that opened it (focus goes back there). */
+  const [evidence, setEvidence] = useState<Citation | null>(null)
+  const evidenceOpener = useRef<HTMLButtonElement | null>(null)
   /** Exchange being generated, shown live until both messages are saved. */
   const [pending, setPending] = useState<{ chatId: number; question: string; answer: string } | null>(null)
   /** Announced to screen readers when a reply completes (not the streaming text, which would be too chatty). */
@@ -120,9 +126,13 @@ export default function App() {
     setSettingsOpen(false)
     setCurrentId(id)
     setModelId(chats.find((c) => c.id === id)?.model_id ?? null)
+    setEvidence(null)
     try {
-      const list = id === null ? [] : await window.api.listMessages(id)
-      if (seq === openSeq.current) setMessages(list)
+      const [list, docs] = id === null ? [[], []] : await Promise.all([window.api.listMessages(id), window.api.listDocuments(id)])
+      if (seq === openSeq.current) {
+        setMessages(list)
+        setDocuments(docs)
+      }
     } catch (e) {
       if (seq === openSeq.current) fail(e)
     }
@@ -160,6 +170,55 @@ export default function App() {
       window.api.listChats().then(setChats, fail)
       window.api.listModels().then(setModels, fail) // the reply updated the model's check
     }
+  }
+
+  async function attach() {
+    try {
+      const result = await window.api.addDocuments(currentId)
+      if (!result) return // dialog cancelled
+      if (result.errors.length) setError(result.errors.join('\n'))
+      const id = result.chatId
+      if (id !== null) {
+        // A new chat was created for these files: open it, keeping the model picked by hand.
+        if (id !== currentId) {
+          openSeq.current++ // a slower openChat must not overwrite this chat
+          setCurrentId(id)
+          setMessages([])
+          if (modelId !== null) await window.api.setChatModel(id, modelId)
+        }
+        setDocuments(await window.api.listDocuments(id))
+      }
+      setChats(await window.api.listChats())
+    } catch (e) {
+      fail(e)
+    } finally {
+      composer.current?.focus()
+    }
+  }
+
+  async function removeDocument(doc: Document) {
+    try {
+      await window.api.deleteDocument(doc.id)
+      setDocuments(await window.api.listDocuments(doc.chat_id))
+    } catch (e) {
+      fail(e)
+    }
+    composer.current?.focus() // the removed chip's button is gone
+  }
+
+  // [n] buttons are plain HTML inside the rendered markdown: one listener on the thread handles them all.
+  function openCitation(e: MouseEvent<HTMLElement>) {
+    const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cite]')
+    const id = Number(button?.closest<HTMLElement>('[data-message]')?.dataset.message)
+    const citation = messages.find((m) => m.id === id)?.citations.find((c) => c.n === Number(button?.dataset.cite))
+    if (!button || !citation) return
+    evidenceOpener.current = button
+    setEvidence(citation)
+  }
+
+  function closeEvidence() {
+    setEvidence(null)
+    evidenceOpener.current?.focus()
   }
 
   function stop() {
@@ -369,48 +428,66 @@ export default function App() {
             <p className="sr-only" aria-live="polite">
               {announcement}
             </p>
-            <section className="thread" aria-label={t('chat.messages')}>
-              <div className="column">
-                {messages.length === 0 && !live ? (
-                  <Welcome key={currentId ?? 'new'} titles={t('welcome.title')} subtitle={t('welcome.subtitle')} />
-                ) : (
-                  messages.map((m) =>
-                    m.role === 'user' ? (
-                      <article key={m.id} className="message user">
-                        <h2 className="sr-only">{t('role.user')}</h2>
-                        <p className="bubble">{m.content}</p>
-                      </article>
-                    ) : (
-                      <article key={m.id} className="message assistant">
-                        <h2 className="sr-only">{t('role.assistant')}</h2>
-                        <Prose content={m.content} />
-                      </article>
-                    )
-                  )
-                )}
-                {live && (
-                  <>
-                    <article className="message user">
-                      <h2 className="sr-only">{t('role.user')}</h2>
-                      <p className="bubble">{live.question}</p>
-                    </article>
-                    <article className="message assistant" aria-busy="true">
-                      <h2 className="sr-only">{t('role.assistant')}</h2>
-                      {live.answer ? (
-                        <Prose content={live.answer} />
+            {/* The evidence panel covers the thread only, never the composer. */}
+            <div className="stage">
+              <section className="thread" aria-label={t('chat.messages')} onClick={openCitation}>
+                <div className="column">
+                  {messages.length === 0 && !live ? (
+                    <Welcome key={currentId ?? 'new'} titles={t('welcome.title')} subtitle={t('welcome.subtitle')} />
+                  ) : (
+                    messages.map((m) =>
+                      m.role === 'user' ? (
+                        <article key={m.id} className="message user">
+                          <h2 className="sr-only">{t('role.user')}</h2>
+                          <p className="bubble">{m.content}</p>
+                        </article>
                       ) : (
-                        <p className="typing" aria-hidden="true">
-                          <span />
-                          <span />
-                          <span />
-                        </p>
-                      )}
-                    </article>
-                  </>
-                )}
-                <div ref={end} />
-              </div>
-            </section>
+                        <article key={m.id} className="message assistant" data-message={m.id}>
+                          <h2 className="sr-only">{t('role.assistant')}</h2>
+                          <Prose content={m.content} citations={m.citations} citeLabel={t('cite.open')} />
+                        </article>
+                      )
+                    )
+                  )}
+                  {live && (
+                    <>
+                      <article className="message user">
+                        <h2 className="sr-only">{t('role.user')}</h2>
+                        <p className="bubble">{live.question}</p>
+                      </article>
+                      <article className="message assistant" aria-busy="true">
+                        <h2 className="sr-only">{t('role.assistant')}</h2>
+                        {live.answer ? (
+                          <Prose content={live.answer} />
+                        ) : (
+                          <p className="typing" aria-hidden="true">
+                            <span />
+                            <span />
+                            <span />
+                          </p>
+                        )}
+                      </article>
+                    </>
+                  )}
+                  <div ref={end} />
+                </div>
+              </section>
+              {evidence && (
+                <aside className="evidence" aria-label={t('evidence.label')} onKeyDown={(e) => e.key === 'Escape' && closeEvidence()}>
+                  <header>
+                    <h2>{t('evidence.title', { n: String(evidence.n) })}</h2>
+                    <button className="icon" autoFocus aria-label={t('evidence.close')} title={t('evidence.close')} onClick={closeEvidence}>
+                      <CloseIcon />
+                    </button>
+                  </header>
+                  <p className="source">
+                    {evidence.document}
+                    {evidence.page !== null && ` · ${t('evidence.page', { page: String(evidence.page) })}`}
+                  </p>
+                  <blockquote className="passage">{evidence.text}</blockquote>
+                </aside>
+              )}
+            </div>
 
             <form
               className="composer"
@@ -419,7 +496,32 @@ export default function App() {
                 void send()
               }}
             >
+              {documents.length > 0 && (
+                <ul className="documents" aria-label={t('docs.list')}>
+                  {documents.map((d) => (
+                    <li key={d.id}>
+                      <DocumentIcon />
+                      <span className="name" title={d.name}>
+                        {d.name}
+                      </span>
+                      {d.pages !== null && <span className="pages">{t('docs.pages', { pages: String(d.pages) })}</span>}
+                      <button
+                        type="button"
+                        className="icon"
+                        aria-label={t('docs.remove', { name: d.name })}
+                        title={t('docs.remove', { name: d.name })}
+                        onClick={() => removeDocument(d)}
+                      >
+                        <CloseIcon />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="field">
+                <button type="button" className="attach" aria-label={t('docs.attach')} title={t('docs.attach')} onClick={attach} disabled={sending}>
+                  <PaperclipIcon />
+                </button>
                 <textarea
                   ref={composer}
                   aria-label={t('composer.label')}
@@ -465,7 +567,7 @@ export default function App() {
                   </select>
                 )}
                 {ready ? (
-                  <p className="hint">{t('composer.hint')}</p>
+                  <p className="hint">{t(documents.length ? 'docs.hint' : 'composer.hint')}</p>
                 ) : (
                   <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
                     {t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel')}
@@ -491,6 +593,30 @@ function Welcome({ titles, subtitle }: { titles: string; subtitle: string }) {
       <h1>{all[Math.floor(pick * all.length)]}</h1>
       <p>{subtitle}</p>
     </div>
+  )
+}
+
+function PaperclipIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M13 7.5 8 12.5a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.6 11a1 1 0 0 1-1.4-1.4L10 4.8" />
+    </svg>
+  )
+}
+
+function DocumentIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 1.5h5L12.5 5v9.5h-8.5zM9 1.5V5h3.5" />
+    </svg>
+  )
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
   )
 }
 

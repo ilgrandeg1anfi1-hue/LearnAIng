@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { ModelMeta, ProviderInput, Settings } from '../main/security'
-import type { Chat, Message, Model, Provider } from '../main/store'
+import type { Chat, Citation, Document, Message, Model, Provider } from '../main/store'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
 const api = {
@@ -22,6 +22,13 @@ const api = {
     ipcRenderer.on('messages:delta', wrapped)
     return () => ipcRenderer.off('messages:delta', wrapped)
   },
+  listDocuments: (chatId: number): Promise<Document[]> => ipcRenderer.invoke('docs:list', chatId),
+  /**
+   * Opens the system file dialog and adds the chosen files to the chat (null: to a new chat named after the first file).
+   * Resolves to null if cancelled, else to the chat used (null if none was created) and one translated error per file that failed.
+   */
+  addDocuments: (chatId: number | null): Promise<{ chatId: number | null; errors: string[] } | null> => ipcRenderer.invoke('docs:add', chatId),
+  deleteDocument: (id: number): Promise<void> => ipcRenderer.invoke('docs:delete', id),
   getSettings: (): Promise<Required<Settings>> => ipcRenderer.invoke('settings:get'),
   setSetting: <K extends keyof Settings>(key: K, value: Required<Settings>[K]): Promise<void> =>
     ipcRenderer.invoke('settings:set', key, value),
@@ -42,4 +49,4 @@ const api = {
 contextBridge.exposeInMainWorld('api', api)
 
 export type Api = typeof api
-export type { Chat, Message, Model, ModelMeta, Provider, ProviderInput, Settings }
+export type { Chat, Citation, Document, Message, Model, ModelMeta, Provider, ProviderInput, Settings }

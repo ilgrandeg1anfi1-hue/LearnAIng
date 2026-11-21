@@ -5,6 +5,13 @@ directories:
 files:
   - out/**
   - package.json
+  # pdf.js: the main process only runs the legacy build's text extraction (pdf.mjs + pdf.worker.mjs).
+  # Browser builds, viewer, source maps, fonts and decoders are ~35 MB the portable exe would unpack on every start.
+  - '!node_modules/pdfjs-dist/{build,web,types,image_decoders,wasm,iccs,cmaps,standard_fonts}/**'
+  - '!node_modules/pdfjs-dist/legacy/{web,image_decoders}/**'
+  - '!node_modules/pdfjs-dist/legacy/build/{*.map,*.min.mjs,pdf.sandbox*,pdf.renderer*}'
+  # Optional native canvas of pdf.js (~39 MB): only needed to render pages, never for text.
+  - '!node_modules/@napi-rs/**'
 # The signed exe must not be usable as a generic Node runtime or debug target.
 electronFuses:
   runAsNode: false

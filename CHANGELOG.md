@@ -2,6 +2,21 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
+## [0.3.0-fase3] - 2026-11-21
+### Aggiunto
+- Documenti nella chat: pulsante "Allega documenti" (PDF, DOCX, TXT, MD, HTML, più file insieme). Senza una chat aperta ne crea una con il nome del primo file. I documenti allegati compaiono sopra il campo del messaggio e si possono rimuovere.
+- Parsing (pdf.js, mammoth, linkedom), divisione in passaggi e indice di ricerca FTS5 per singola chat (ADR 009).
+- Risposte basate sui documenti: i passaggi più pertinenti vanno al modello numerati; la risposta li cita con `[n]`. Cliccando il numero si apre il pannello evidenze con documento, pagina (per i PDF) e passaggio citato. Le citazioni restano anche dopo il riavvio e dopo aver rimosso il documento.
+- Messaggi chiari per file non supportati, troppo grandi, vuoti, protetti da password, danneggiati e per i PDF scansionati (l'OCR non è supportato).
+- Test: fixture sintetiche generate in memoria (PDF, DOCX, ZIP), recall su 14 domande note in 5 formati, file corrotti e troncati, zip bomb, isolamento tra chat, indice allineato dopo le eliminazioni; E2E con caricamento, errori, citazione del passaggio giusto, pannello evidenze, riavvio e rimozione del documento.
+
+### Sicurezza
+- I file arrivano solo dal dialogo di sistema del main; limiti controllati prima della lettura; estratti delimitati come dati non affidabili nel prompt; citazioni accettate solo per gli estratti davvero forniti al modello.
+
+### Limiti noti
+- Si cerca solo con l'ultimo messaggio: le domande che rimandano alle precedenti ("e il secondo?") trovano meno passaggi. Ricerca lessicale: sinonimi e parafrasi non vengono trovati.
+- PDF con font CJK basati su CMap predefinite: testo non estratto.
+
 ## [0.2.0-fase2] - 2026-11-21
 ### Aggiunto
 - Provider reali senza SDK (`fetch` + SSE): `openai-compatible` (OpenAI, OpenRouter, Ollama, LM Studio, endpoint personalizzati) e `anthropic`. Interfaccia unica `stream(messages, {model, json?, maxTokens, signal})`, modalità JSON, errori chiari e tradotti (rete, chiave, modello, limiti, server), annullamento (ADR 008).

@@ -38,7 +38,10 @@ describe('migrations', () => {
     const db = new DatabaseSync(':memory:')
     migrate(db)
     expect(version(db)).toBe(migrations.length)
-    expect(tables(db)).toEqual(['chats', 'messages', 'models', 'provider_keys', 'providers', 'settings'])
+    expect(tables(db)).toEqual([
+      'chats', 'chunks', 'chunks_fts', 'chunks_fts_config', 'chunks_fts_data', 'chunks_fts_docsize', 'chunks_fts_idx',
+      'citations', 'documents', 'messages', 'models', 'provider_keys', 'providers', 'settings'
+    ])
   })
 
   it('upgrade a version 1 database keeping its chats', () => {

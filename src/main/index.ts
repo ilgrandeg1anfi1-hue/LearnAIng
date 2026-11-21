@@ -1,11 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from 'electron'
 import { mkdirSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
 import { presets } from '../shared/presets'
 import { ranked } from '../shared/router'
+import { DOC_EXTENSIONS, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, parse, toChunks } from './docs'
 import { connect, ProviderError, type Connection, type ErrorCode, type Kind } from './providers'
 import {
   isApiKey,
@@ -22,20 +25,24 @@ import {
   type Settings
 } from './security'
 import {
+  addDocument,
   addMessage,
   createChat,
   createProvider,
   deleteChat,
+  deleteDocument,
   deleteProvider,
   getChat,
   getProviderKey,
   getSettings,
   listChats,
+  listDocuments,
   listMessages,
   listModels,
   listProviders,
   openDb,
   renameChat,
+  searchChunks,
   setChatModel,
   setModelCheck,
   setProviderKey,
@@ -61,6 +68,9 @@ const LOCAL_CHECK_TIMEOUT_S = 120
 const CHAT_TIMEOUT_S = 600
 // Room for reasoning models to think before their first word; the check stops at that word anyway.
 const CHECK_MAX_TOKENS = 1_024
+/** Files per upload, and chunks shown to the model per question (about 1.5k tokens). */
+const MAX_FILES = 20
+const EXCERPTS = 6
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -244,7 +254,13 @@ app.whenReady().then(() => {
       const candidates = pinned ? [pinned] : ranked(enabled, 'chat').slice(0, AUTO_ATTEMPTS)
       if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
 
-      const history = [...listMessages(db, id).map(({ role, content }) => ({ role, content })), { role: 'user' as const, content: content as string }]
+      // The chat's documents: the best chunks for this question go first as numbered, fenced excerpts.
+      const excerpts = searchChunks(db, id, ftsQuery(content as string), EXCERPTS).map(({ document, page, text }) => ({ document, page, text }))
+      const history = [
+        ...(excerpts.length ? [{ role: 'system' as const, content: excerptsPrompt(excerpts) }] : []),
+        ...listMessages(db, id).map(({ role, content }) => ({ role, content })),
+        { role: 'user' as const, content: content as string }
+      ]
       // Stop (Interrompi, chat deleted) and the overall timeout both end the stream through one signal.
       const controller = new AbortController()
       const timeout = AbortSignal.timeout(CHAT_TIMEOUT_S * 1000)
@@ -289,10 +305,48 @@ app.whenReady().then(() => {
       }
       // Chat deleted while answering: nothing left to save it into.
       if (!reply || !getChat(db, id)) return null
-      return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply)]
+      // Model output is checked: only numbers of excerpts it was actually given become citations.
+      const citations = citedNumbers(reply)
+        .filter((n) => n >= 1 && n <= excerpts.length)
+        .map((n) => ({ n, ...excerpts[n - 1] }))
+      return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply, citations)]
     }
   )
   handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())
+
+  handle('docs:list', (a) => a.length === 1 && isId(a[0]), (chatId) => listDocuments(db, chatId as number))
+  handle('docs:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteDocument(db, id as number))
+  // Files come only from the system dialog, never as paths or bytes from the renderer.
+  // No chat yet → one is created, named after the first file that could be read. Cancelled → null.
+  handle('docs:add', (a) => a.length === 1 && (a[0] === null || isId(a[0])), async (chatId, sender) => {
+    let id = chatId as number | null
+    if (id !== null && !getChat(db, id)) throw new Error(`Unknown chat ${id}`)
+    const win = BrowserWindow.fromWebContents(sender as WebContents)
+    const options = {
+      properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[],
+      filters: [{ name: t('docs.filter'), extensions: [...DOC_EXTENSIONS] }]
+    }
+    const { canceled, filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options))
+    if (canceled || !filePaths.length) return null
+    const errors: string[] = filePaths.length > MAX_FILES ? [t('docs.tooMany', { max: String(MAX_FILES) })] : []
+    // Parsed one at a time: a 20 MB PDF already takes a lot of memory.
+    // shortcut: parsing runs in the main process, so a huge or hostile file stalls IPC while it lasts; move it to a utilityProcess if that hurts.
+    for (const path of filePaths.slice(0, MAX_FILES)) {
+      const name = basename(path).slice(0, TITLE_MAX) // shown and stored (also as the new chat title)
+      try {
+        if ((await stat(path)).size > MAX_FILE_BYTES) throw new DocError('tooBig') // before reading it into memory
+        const data = await readFile(path)
+        const parsed = await parse(basename(path), data) // full name: a cut one could lose its extension
+        if (id !== null && !getChat(db, id)) return { chatId: null, errors } // chat deleted meanwhile
+        id ??= createChat(db, name).id
+        addDocument(db, id, { name, kind: parsed.kind, size: data.length, pages: parsed.pages }, toChunks(parsed))
+      } catch (e) {
+        const reason = e instanceof DocError ? t(`docs.${e.code}`, { mb: String(MAX_FILE_BYTES / 1024 / 1024) }) : messageOf(e)
+        errors.push(t('docs.failed', { name, reason }))
+      }
+    }
+    return { chatId: id, errors }
+  })
 
   handle('providers:list', (a) => a.length === 0, () => listProviders(db))
   handle('providers:create', (a) => a.length === 1 && isProviderInput(a[0]), (input) => createProvider(db, input as ProviderInput))

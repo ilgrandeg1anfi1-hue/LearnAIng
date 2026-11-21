@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Fase 3 — Documenti: completata** (2026-11-21, versione 0.3.0, branch `fase3` creato da `verify/store-msix`). Verifica di fine fase verde (vedi "Verifica di chiusura Fase 3"). Tag `v0.3.0-fase3` (locale, non pushato). Prossima: **Fase 4 — Research Engine (Normale, Profonda)**.
+
 **Fase 2 — Provider reali e API key: completata** (2026-11-21, versione 0.2.0, branch `verify/store-msix`). Verificata con un modello locale (Ollama) e con modelli cloud raggiunti dal gateway locale FREELLMAPI con la chiave dell'utente (non ancora con un endpoint `https` diretto). Verifica di fine fase del 2026-11-21 verde (vedi "Verifica di chiusura Fase 2"). Chiusa con il limite noto (decisione dell'utente del 2026-11-21): endpoint `https` diretto e adapter `anthropic` non provati dal vivo, vedi "Problemi aperti". Tag `v0.2.0-fase2`. Prossima: **Fase 3 — Documenti**.
 
 **Fase 1 — Storage, chat UI, i18n: completata** (tag `v0.1.0-fase1`, 2026-11-20).
@@ -12,6 +14,15 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 **Distribuzione firmata: Microsoft Store** (deciso il 2026-11-20 dopo il rifiuto di SignPath; ADR 006). Exe setup/portable su GitHub non firmati. Passi in "Firma del codice" → Microsoft Store. Identità Partner Center in `signing/store.yml`; installazione MSIX verificata in CI (vedi "Verifica pacchetto Microsoft Store"). **Prima dell'invio: versione ≥ 1.0.0** (vedi "Problemi aperti").
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
+
+## Completato (Fase 3)
+- Upload dal dialogo di sistema aperto dal main (`docs:add`; il renderer non passa percorsi né byte): PDF (`pdfjs-dist` 6.5, build `legacy`), DOCX (`mammoth` 1.13), TXT/MD, HTML (`linkedom`). Più file per volta (max 20); senza chat aperta ne crea una col nome del primo file valido. Canali `docs:list`, `docs:add`, `docs:delete`, tutti via `handle()`.
+- Limiti: 20 MB per file (controllato con `stat` prima di leggere), 2 milioni di caratteri, 100 MB dichiarati nello ZIP di un DOCX. Errori per file tradotti: tipo, troppo grande/lungo, vuoto, PDF scansionato (niente OCR, messaggio con cosa fare), PDF con password, file danneggiato.
+- `src/main/docs.ts`: normalizzazione, chunking (≤ 1.000 caratteri, paragrafi interi quando possibile, i PDF per pagina), query FTS5 (stopword IT/EN, prefissi per le desinenze, solo parole tra virgolette), prompt con 6 estratti `<excerpt>` numerati e delimitati come dati non affidabili.
+- Migrazione 4: `documents`, `chunks`, `chunks_fts` (FTS5 a contenuto esterno, trigger anche sulle cascate), `citations` (documento, pagina e testo copiati con la risposta). `Message` ha ora `citations`. ADR 009.
+- Risposte: si salvano solo le citazioni `[n]` di estratti davvero forniti; nel renderer `[n]` diventa un pulsante (fuori da codice e link, HTML sanitizzato di nuovo) che apre il pannello evidenze (documento, pagina, passaggio; Esc chiude e riporta il focus). Il pannello copre solo il thread, mai il composer (bug trovato dall'E2E).
+- Pacchetto: esclusi da pdf.js build per browser, mappe, font, decoder e `@napi-rs/canvas` (nativa, 39 MB, facoltativa e inutile per il testo; estrazione provata anche con il modulo rimosso). Portable da 146,5 a 149,3 MB.
+- Test: 105 unit (+15: parsing dei 5 formati, scansione, file corrotti/troncati/vuoti, zip bomb, chunking, query, recall su 14 domande note con fixture sintetiche in 5 formati, isolamento per chat, indice coerente dopo eliminazioni con `integrity-check`, citazioni che sopravvivono al documento; tabelle della migrazione); 10 E2E (+1 `e2e/documents.spec.ts`: upload con scansione e file rotto spiegati, estratti delimitati inviati al modello, `[1]` apre il passaggio giusto con pagina, `[9]` resta testo, riavvio, rimozione del documento, nessun estratto in un'altra chat). L'E2E dei documenti è passato anche contro l'`app.asar` impacchettato.
 
 ## Completato (Fase 2)
 - Provider in `src/main/providers.ts` senza SDK (`fetch` + parser SSE scritto a mano): `openai-compatible` (OpenAI, OpenRouter, Ollama, LM Studio, endpoint personalizzati) e `anthropic`. Interfaccia `stream(messages, {model, json?, maxTokens, signal})` + `models()`. Errori `ProviderError` con codice, tradotti nella UI; `redirect: 'error'`; ripiego automatico su `max_completion_tokens` per i modelli OpenAI che rifiutano `max_tokens`. ADR 008.
@@ -135,11 +146,19 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - `package.json` 0.2.0; le voci `[Non rilasciato]` del `CHANGELOG.md` (redactKey, download, layout, correzioni) sono confluite in `[0.2.0-fase2]`, con la sezione "Limiti noti".
 - Commit di chiusura, verifica ripetuta sul commit, tag `v0.2.0-fase2` (locale, non pushato).
 
+## Verifica di chiusura Fase 3 (2026-11-21)
+- `npm run lint` verde; `npm test` **105 passati**; `npm run test:e2e` **10 passati, 2 saltati** (portable e Store, servono `PORTABLE_EXE`/`STORE_PACKAGE`); `npm run dist:local` → `dist\learnaing-0.3.0-portable.exe` (149,3 MB).
+- Fuse invariati (RunAsNode, NodeOptions, NodeCliInspect disabilitati; AsarIntegrity e OnlyLoadAppFromAsar abilitati); CSP di produzione senza `unsafe`; `npm audit` invariato (6 moderate solo build), 0 nelle dipendenze runtime.
+- Criterio "le risposte citano i passaggi corretti": coperto con il provider mock (che cita sempre `[1]`) e dal test di recall (il passaggio giusto è il primo per tutte le 14 domande). **Non ancora provato con un modello reale** (Ollama o cloud): da fare a mano, vedi "Problemi aperti".
+
 ## Prossimi passi
+- Prova a mano della Fase 3 con un modello reale: allegare un PDF/DOCX e controllare che le citazioni `[n]` puntino al passaggio giusto.
 - Facoltativo: prova dal vivo con un endpoint `https` diretto (es. OpenRouter, modelli gratuiti) e, se disponibile, con una chiave Anthropic.
-- Fase 3 — Documenti: upload PDF/DOCX/TXT/MD/HTML, parsing, chunking, FTS5, risposte con citazioni `[n]`.
+- Fase 4 — Research Engine (Normale, Profonda): `SearchProvider` (Brave/Tavily + SearXNG), fetch con SSRF guard, Readability, pipeline a stati, progressi in UI, fonti salvate per chat.
 
 ## Problemi aperti
+- Fase 3, non provato: risposte con citazioni da un modello reale (i modelli piccoli locali possono ignorare il formato `[n]`; la UI mostra comunque la risposta, senza pulsanti).
+- Fase 3, limiti noti (commenti `shortcut:` nel codice, ADR 009): ricerca solo sull'ultimo messaggio (le domande di seguito trovano meno); ricerca lessicale senza stemming vero né sinonimi; controllo zip bomb sulle dimensioni dichiarate; parsing nel main process (un file enorme blocca l'IPC finché dura; da spostare in un `utilityProcess` se serve); PDF con font CJK su CMap predefinite senza testo (cmaps non incluse); lo stesso file allegato due volte crea due documenti.
 - Fase 2, prove dal vivo mancanti: nessun endpoint `https` diretto (TLS, regola "chiave solo su https") e nessuna chiamata reale con l'adapter `anthropic`; la prova cloud è passata dal gateway locale FREELLMAPI su `http://127.0.0.1`.
 - Fase 2, limiti noti: `fetch` di Node non usa il proxy di sistema (reti aziendali con proxy obbligatorio non funzionano); `CHAT_MAX_TOKENS` fisso a 16.384; la cronologia inviata non viene tagliata in base al contesto del modello; la ricerca dei server locali non ha un E2E (solo provata a mano con Ollama); il motivo di una verifica fallita resta nella lingua in cui è stato salvato; un errore temporaneo esclude il modello da Automatico finché non lo si verifica di nuovo.
 - Avvio dell'exe portable vero: **verificato in CI** su Windows Server 2025 (vedi "Verifica exe portable reale in CI"). Restano non verificati Windows 11 client, SmartScreen/Smart App Control e il setup NSIS.

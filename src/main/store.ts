@@ -1,12 +1,19 @@
 // SQLite storage (main process only). The renderer reaches it exclusively through the IPC handlers in index.ts.
 import { DatabaseSync } from 'node:sqlite'
+import type { Excerpt, Part } from './docs'
 import type { Discovered, Kind } from './providers'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
 /** `model_id`: model chosen by hand for this chat; null = automatic (router). */
 export type Chat = { id: number; title: string; created_at: number; updated_at: number; model_id: number | null }
 export type Role = 'user' | 'assistant'
-export type Message = { id: number; chat_id: number; role: Role; content: string; created_at: number }
+/** An excerpt an answer cited as [n], copied when the answer was saved: it survives the document's deletion. */
+export type Citation = Excerpt & { n: number }
+export type Message = { id: number; chat_id: number; role: Role; content: string; created_at: number; citations: Citation[] }
+/** An uploaded file of one chat; its text lives in `chunks`. `pages` only for PDFs. */
+export type Document = { id: number; chat_id: number; name: string; kind: string; size: number; pages: number | null; chunks: number; created_at: number }
+/** A chunk found by a search, best first. */
+export type Hit = Excerpt & { id: number }
 /** What the renderer may see of a provider: whether a key exists, never the key. */
 export type Provider = { id: number; name: string; kind: Kind; base_url: string; has_key: boolean; local: boolean }
 /**
@@ -67,7 +74,40 @@ export const migrations = [
    );
    ALTER TABLE chats ADD COLUMN model_id INTEGER REFERENCES models(id) ON DELETE SET NULL;`,
   `ALTER TABLE models ADD COLUMN checked_at INTEGER;
-   ALTER TABLE models ADD COLUMN check_error TEXT;`
+   ALTER TABLE models ADD COLUMN check_error TEXT;`,
+  // External-content FTS5 over chunks, kept in step by triggers (they also fire on the cascades from chats and documents).
+  `CREATE TABLE documents (
+     id INTEGER PRIMARY KEY,
+     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     pages INTEGER,
+     created_at INTEGER NOT NULL
+   );
+   CREATE INDEX documents_by_chat ON documents(chat_id);
+   CREATE TABLE chunks (
+     id INTEGER PRIMARY KEY,
+     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+     page INTEGER,
+     text TEXT NOT NULL
+   );
+   CREATE INDEX chunks_by_document ON chunks(document_id);
+   CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+   CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+     INSERT INTO chunks_fts (rowid, text) VALUES (new.id, new.text);
+   END;
+   CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+     INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
+   END;
+   CREATE TABLE citations (
+     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+     n INTEGER NOT NULL,
+     document TEXT NOT NULL,
+     page INTEGER,
+     text TEXT NOT NULL,
+     PRIMARY KEY (message_id, n)
+   );`
 ]
 
 /**
@@ -143,19 +183,65 @@ export function deleteChat(db: DatabaseSync, id: number): void {
 }
 
 export function listMessages(db: DatabaseSync, chatId: number): Message[] {
-  return db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id').all(chatId) as Message[]
+  const messages = db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id').all(chatId) as Omit<Message, 'citations'>[]
+  const citations = db
+    .prepare('SELECT c.* FROM citations c JOIN messages m ON m.id = c.message_id WHERE m.chat_id = ? ORDER BY c.message_id, c.n')
+    .all(chatId) as (Citation & { message_id: number })[]
+  return messages.map((m) => ({ ...m, citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })) }))
 }
 
 /** Throws if the chat does not exist (foreign key). Bumps the chat to the top of the list. */
-export function addMessage(db: DatabaseSync, chatId: number, role: Role, content: string): Message {
+export function addMessage(db: DatabaseSync, chatId: number, role: Role, content: string, citations: Citation[] = []): Message {
   const now = Date.now()
   return transaction(db, () => {
     const message = db
       .prepare('INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?) RETURNING *')
-      .get(chatId, role, content, now) as Message
+      .get(chatId, role, content, now) as Omit<Message, 'citations'>
+    const insert = db.prepare('INSERT INTO citations (message_id, n, document, page, text) VALUES (?, ?, ?, ?, ?)')
+    for (const c of citations) insert.run(message.id, c.n, c.document, c.page, c.text)
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    return message
+    return { ...message, citations }
   })
+}
+
+const DOCUMENT_COLUMNS = 'd.*, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks'
+
+export function listDocuments(db: DatabaseSync, chatId: number): Document[] {
+  return db.prepare(`SELECT ${DOCUMENT_COLUMNS} FROM documents d WHERE d.chat_id = ? ORDER BY d.id`).all(chatId) as Document[]
+}
+
+/** The document and all its chunks, or nothing (one transaction). Throws if the chat does not exist. */
+export function addDocument(
+  db: DatabaseSync,
+  chatId: number,
+  doc: { name: string; kind: string; size: number; pages: number | null },
+  chunks: Part[]
+): Document {
+  return transaction(db, () => {
+    const { id } = db
+      .prepare('INSERT INTO documents (chat_id, name, kind, size, pages, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
+      .get(chatId, doc.name, doc.kind, doc.size, doc.pages, Date.now()) as { id: number }
+    const insert = db.prepare('INSERT INTO chunks (document_id, page, text) VALUES (?, ?, ?)')
+    for (const c of chunks) insert.run(id, c.page, c.text)
+    return db.prepare(`SELECT ${DOCUMENT_COLUMNS} FROM documents d WHERE d.id = ?`).get(id) as Document
+  })
+}
+
+/** Its chunks go with it (and out of the index); citations already saved in answers stay. */
+export function deleteDocument(db: DatabaseSync, id: number): void {
+  db.prepare('DELETE FROM documents WHERE id = ?').run(id)
+}
+
+/** Best chunks of one chat's documents for an FTS5 query (BM25); an empty query finds nothing. */
+export function searchChunks(db: DatabaseSync, chatId: number, query: string, limit: number): Hit[] {
+  if (!query) return []
+  return db
+    .prepare(
+      `SELECT c.id, c.page, c.text, d.name AS document FROM chunks_fts
+       JOIN chunks c ON c.id = chunks_fts.rowid JOIN documents d ON d.id = c.document_id
+       WHERE chunks_fts MATCH ? AND d.chat_id = ? ORDER BY bm25(chunks_fts) LIMIT ?`
+    )
+    .all(query, chatId, limit) as Hit[]
 }
 
 export function getSettings(db: DatabaseSync): Record<string, string> {

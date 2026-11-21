@@ -10,9 +10,10 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
  * OpenAI-compatible fake on 127.0.0.1. Lists four models (the last one only for its long name) and streams back "**echo**" + the last message.
  * Message triggers: FAIL → 401 that echoes the key back; PARTIAL → 401 that echoes only its prefix and suffix (OpenAI style); SLOW → one delta, then waits forever;
  * SILENT → headers, then nothing; FALLBACK → 503 from mock-big only. mock-broken always fails.
+ * Given document excerpts (system message), the answer ends with " [1] [9]": a real citation and one out of range.
  */
 export async function startMockProvider() {
-  const requests: { authorization?: string; model?: string }[] = []
+  const requests: { authorization?: string; model?: string; system?: string }[] = []
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/v1/models') {
       requests.push({ authorization: req.headers.authorization })
@@ -22,8 +23,9 @@ export async function startMockProvider() {
     let body = ''
     req.on('data', (d) => (body += d))
     req.on('end', () => {
-      const { model, messages } = JSON.parse(body) as { model: string; messages: { content: string }[] }
-      requests.push({ authorization: req.headers.authorization, model })
+      const { model, messages } = JSON.parse(body) as { model: string; messages: { role: string; content: string }[] }
+      const system = messages.find((m) => m.role === 'system')?.content
+      requests.push({ authorization: req.headers.authorization, model, system })
       const last = messages.at(-1)!.content
       if (last.includes('FAIL')) {
         res.writeHead(401, { 'content-type': 'application/json' })
@@ -47,6 +49,7 @@ export async function startMockProvider() {
       send('**echo**\n\n')
       if (last.includes('SLOW')) return send('partial')
       send(last)
+      if (system?.includes('<excerpt n="1"')) send(' [1] [9]')
       res.end('data: [DONE]\n\n')
     })
   })
