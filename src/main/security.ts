@@ -123,6 +123,18 @@ export function isLocalUrl(baseUrl: string): boolean {
   )
 }
 
+/** Link-local (169.254/16, fe80::/10): where cloud metadata services listen; no provider or search engine lives there. */
+export function isLinkLocal(baseUrl: string): boolean {
+  const host = ipv4Of(new URL(baseUrl).hostname)
+  return /^169\.254\.\d+\.\d+$/.test(host) || /^\[fe[89ab][0-9a-f]*:/.test(host)
+}
+
+/** An endpoint the user must confirm before data goes to it: not this machine, and not exactly one of the known presets. */
+export function needsConfirmation(baseUrl: string, presetUrls: readonly string[]): boolean {
+  const url = new URL(baseUrl)
+  return !isLoopback(url.hostname) && !presetUrls.some((p) => new URL(p).href === url.href)
+}
+
 /** Only http(s) links may be handed to the system browser. */
 export function isExternalUrl(url: string): boolean {
   try {

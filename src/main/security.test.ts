@@ -4,6 +4,7 @@ import {
   isEndpoint,
   isExternalUrl,
   isId,
+  isLinkLocal,
   isLocalUrl,
   isModelMeta,
   isProviderInput,
@@ -12,6 +13,7 @@ import {
   isTrustedSender,
   KEY_FRAGMENT_MIN,
   keyAllowed,
+  needsConfirmation,
   redactKey
 } from './security'
 
@@ -155,6 +157,35 @@ describe('isExternalUrl', () => {
     expect(isExternalUrl('http://example.com')).toBe(true)
     for (const u of ['file:///C:/x', 'javascript:alert(1)', 'ms-settings:', 'about:blank', '']) {
       expect(isExternalUrl(u)).toBe(false)
+    }
+  })
+})
+
+describe('endpoint checks', () => {
+  const presets = ['https://api.openai.com/v1', 'http://127.0.0.1:11434/v1']
+
+  it('isLinkLocal refuses 169.254/16 and fe80::/10 in every spelling (cloud metadata)', () => {
+    for (const u of [
+      'http://169.254.169.254/latest',
+      'http://169.254.0.1:8080/v1',
+      'http://2852039166/',
+      'http://[::ffff:169.254.169.254]/',
+      'http://[fe80::1]:8080/v1',
+      'http://[feb0::1]/v1'
+    ]) {
+      expect(isLinkLocal(u), u).toBe(true)
+    }
+    for (const u of ['http://169.253.0.1', 'http://169.255.0.1', 'http://[fec0::1]/v1', 'https://api.openai.com/v1', 'http://192.168.1.5']) {
+      expect(isLinkLocal(u), u).toBe(false)
+    }
+  })
+
+  it('needsConfirmation: loopback and exact presets pass, any other host asks', () => {
+    for (const u of ['http://127.0.0.1:9/v1', 'http://localhost:1234/v1', 'http://[::1]:1234/v1', 'http://[::ffff:127.0.0.1]:1234/v1', 'https://api.openai.com/v1', 'https://API.openai.com:443/v1', 'http://127.0.0.1:11434/v1']) {
+      expect(needsConfirmation(u, presets), u).toBe(false)
+    }
+    for (const u of ['https://api.openai.com/v1/', 'http://api.openai.com/v1', 'https://api.openai.com.evil.example/v1', 'https://example.com/v1', 'http://192.168.1.5:8080', 'http://[fe80::1]:8080']) {
+      expect(needsConfirmation(u, presets), u).toBe(true)
     }
   })
 })
