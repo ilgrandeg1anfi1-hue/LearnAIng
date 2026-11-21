@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import type { Chat, Citation, Document, Message, Model, Settings } from '../../preload'
+import type { Chat, Citation, Document, Message, Mode, Model, Progress, Settings, Source } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { route } from '../../shared/router'
 import { renderMarkdown } from './markdown'
@@ -13,6 +13,7 @@ const Prose = memo(function Prose({ content, citations = [], citeLabel }: { cont
 })
 
 type Prefs = Required<Settings>
+const sendModes = ['chat', 'normal', 'deep'] as const
 const themes = ['system', 'light', 'dark'] as const
 // Language names stay in their own language whatever the UI language is.
 const languages = { it: 'Italiano', en: 'English' } as const
@@ -41,10 +42,12 @@ export default function App() {
   /** Documents of the open chat. */
   const [documents, setDocuments] = useState<Document[]>([])
   /** Citation shown in the evidence panel, and the [n] button that opened it (focus goes back there). */
-  const [evidence, setEvidence] = useState<Citation | null>(null)
+  const [evidence, setEvidence] = useState<(Citation & { url?: string }) | null>(null)
   const evidenceOpener = useRef<HTMLButtonElement | null>(null)
   /** Exchange being generated, shown live until both messages are saved. */
-  const [pending, setPending] = useState<{ chatId: number; question: string; answer: string } | null>(null)
+  const [pending, setPending] = useState<{ chatId: number; question: string; answer: string; progress?: Progress } | null>(null)
+  /** Chat answer, or web research (normal / deep) for the next message. */
+  const [mode, setMode] = useState<'chat' | Mode>('chat')
   /** Announced to screen readers when a reply completes (not the streaming text, which would be too chatty). */
   const [announcement, setAnnouncement] = useState('')
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -84,8 +87,10 @@ export default function App() {
       deltas.current = d?.chatId === chatId ? { chatId, text: d.text + text } : { chatId, text }
       if (!frame.current) frame.current = requestAnimationFrame(flush)
     })
+    const offProgress = window.api.onProgress((chatId, progress) => setPending((p) => (p?.chatId === chatId ? { ...p, progress } : p)))
     return () => {
       off()
+      offProgress()
       cancelAnimationFrame(frame.current)
       frame.current = 0
       deltas.current = null
@@ -152,7 +157,7 @@ export default function App() {
         if (modelId !== null) await window.api.setChatModel(id, modelId)
       }
       setPending({ chatId: id, question: text, answer: '' })
-      const pair = await window.api.sendMessage(id, text)
+      const pair = await window.api.sendMessage(id, text, mode)
       if (pair) {
         setMessages((m) => [...m, ...pair])
         setAnnouncement(t('chat.replyDone'))
@@ -210,10 +215,11 @@ export default function App() {
   function openCitation(e: MouseEvent<HTMLElement>) {
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cite]')
     const id = Number(button?.closest<HTMLElement>('[data-message]')?.dataset.message)
-    const citation = messages.find((m) => m.id === id)?.citations.find((c) => c.n === Number(button?.dataset.cite))
+    const message = messages.find((m) => m.id === id)
+    const citation = message?.citations.find((c) => c.n === Number(button?.dataset.cite))
     if (!button || !citation) return
     evidenceOpener.current = button
-    setEvidence(citation)
+    setEvidence({ ...citation, url: message?.sources.find((s) => s.n === citation.n)?.url })
   }
 
   function closeEvidence() {
@@ -445,6 +451,7 @@ export default function App() {
                         <article key={m.id} className="message assistant" data-message={m.id}>
                           <h2 className="sr-only">{t('role.assistant')}</h2>
                           <Prose content={m.content} citations={m.citations} citeLabel={t('cite.open')} />
+                          {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
                         </article>
                       )
                     )
@@ -459,6 +466,11 @@ export default function App() {
                         <h2 className="sr-only">{t('role.assistant')}</h2>
                         {live.answer ? (
                           <Prose content={live.answer} />
+                        ) : live.progress ? (
+                          <p className="progress" role="status">
+                            {t(`research.${live.progress.stage}`, { done: String(live.progress.done + 1), total: String(live.progress.total) })}
+                            {live.progress.round > 0 && ` · ${t('research.round', { round: String(live.progress.round + 1) })}`}
+                          </p>
                         ) : (
                           <p className="typing" aria-hidden="true">
                             <span />
@@ -484,6 +496,13 @@ export default function App() {
                     {evidence.document}
                     {evidence.page !== null && ` · ${t('evidence.page', { page: String(evidence.page) })}`}
                   </p>
+                  {evidence.url && (
+                    <p className="source-url">
+                      <a href={evidence.url} target="_blank" rel="noreferrer">
+                        {evidence.url}
+                      </a>
+                    </p>
+                  )}
                   <blockquote className="passage">{evidence.text}</blockquote>
                 </aside>
               )}
@@ -566,8 +585,15 @@ export default function App() {
                     ))}
                   </select>
                 )}
+                <select className="model-picker mode-picker" aria-label={t('mode.label')} value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={sending}>
+                  {sendModes.map((m) => (
+                    <option key={m} value={m}>
+                      {t(`mode.${m}`)}
+                    </option>
+                  ))}
+                </select>
                 {ready ? (
-                  <p className="hint">{t(documents.length ? 'docs.hint' : 'composer.hint')}</p>
+                  <p className="hint">{t(mode !== 'chat' ? 'mode.hint' : documents.length ? 'docs.hint' : 'composer.hint')}</p>
                 ) : (
                   <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
                     {t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel')}
@@ -579,6 +605,25 @@ export default function App() {
         )}
       </main>
     </>
+  )
+}
+
+/** The pages a report was written from, numbered like its [n] citations. Links open in the system browser after a confirmation. */
+function Sources({ sources, label }: { sources: Source[]; label: string }) {
+  return (
+    <details className="sources">
+      <summary>{label}</summary>
+      <ol>
+        {sources.map((s) => (
+          <li key={s.n} value={s.n}>
+            <a href={s.url} target="_blank" rel="noreferrer">
+              {s.title}
+            </a>
+            <span className="host">{new URL(s.url).hostname}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
   )
 }
 

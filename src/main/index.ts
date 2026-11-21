@@ -6,11 +6,14 @@ import { pathToFileURL } from 'node:url'
 import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
 import { presets } from '../shared/presets'
-import { ranked } from '../shared/router'
+import { ranked, type Phase } from '../shared/router'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
+import { modes, research, ResearchError, type Mode, type Source } from './research'
 import { retrieve } from './retrieval'
+import { SearchError, searchProvider } from './search'
+import { fetchPage, readable } from './web'
 import { runParse } from './worker-run'
 import {
   isApiKey,
@@ -18,12 +21,15 @@ import {
   isId,
   isModelMeta,
   isProviderInput,
+  isPublicAddress,
+  isSearchInput,
   isSetting,
   isText,
   isTrustedSender,
   keyAllowed,
   type ModelMeta,
   type ProviderInput,
+  type SearchInput,
   type Settings
 } from './security'
 import {
@@ -36,6 +42,8 @@ import {
   deleteProvider,
   getChat,
   getProviderKey,
+  getSearchEngine,
+  getSearchKey,
   getSettings,
   listChats,
   listDocuments,
@@ -47,6 +55,8 @@ import {
   setChatModel,
   setModelCheck,
   setProviderKey,
+  setSearchEngine,
+  setSearchKey,
   setSetting,
   syncModels,
   updateModel
@@ -76,6 +86,10 @@ const EXCERPTS = 6
 // The keyword rewrite for document search is a short extra call: its own cap and limit, so a slow model cannot stall the answer.
 const REWRITE_MAX_TOKENS = 100
 const REWRITE_TIMEOUT_S = 15
+// Research: many model calls and page downloads. Deep research with a local model can take long.
+// shortcut: one limit for both modes and every model, raise it if deep research on slow local models gets cut off.
+const RESEARCH_TIMEOUT_S = 1800
+const RESEARCH_MAX_TOKENS: Partial<Record<Phase, number>> = { plan: 2_048, extract: 4_096 }
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -118,7 +132,10 @@ function handle(channel: string, valid: (args: unknown[]) => boolean, fn: (...ar
 
 /** Provider failures → a translated message the user can act on (details already have the key masked). */
 function explain(e: unknown): unknown {
-  return e instanceof ProviderError ? new Error(t(`provider.${e.code}`, { detail: e.detail })) : e
+  if (e instanceof ProviderError) return new Error(t(`provider.${e.code}`, { detail: e.detail }))
+  if (e instanceof SearchError) return new Error(t(`search.${e.code}`, { detail: e.detail }))
+  if (e instanceof ResearchError) return new Error(t(`research.${e.code}`))
+  return e
 }
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -139,6 +156,69 @@ async function connection(p: { id: number; kind: Kind; base_url: string }): Prom
     if (decrypted.shouldReEncrypt) setProviderKey(db, p.id, await safeStorage.encryptStringAsync(apiKey))
   }
   return { kind: p.kind, baseUrl: p.base_url, apiKey }
+}
+
+/** The key of the search engine, decrypted for one research run (same rules as `connection`). */
+async function searchKey(): Promise<string | undefined> {
+  const encrypted = getSearchKey(db)
+  if (!encrypted) return undefined
+  try {
+    return (await safeStorage.decryptStringAsync(Buffer.from(encrypted))).result
+  } catch {
+    throw new Error(t('provider.keyUnreadable'))
+  }
+}
+
+// Unpackaged E2E runs serve their fake pages from 127.0.0.1; a packaged app reads only public addresses.
+const testLoopback = !app.isPackaged && process.env.LEARNAING_TEST_LOOPBACK === '1'
+const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip === '127.0.0.1')
+
+/**
+ * One research run for a chat message (src/main/research.ts). Every model request goes to the chat's pinned model, else
+ * to the router's choice for its phase (the next candidate if one fails). Progress goes to the renderer as `research:progress`.
+ */
+async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents) {
+  const engine = getSearchEngine(db)
+  if (!engine) throw new Error(t('research.noEngine'))
+  const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+  const ask = async (phase: Phase, messages: ChatMessage[]) => {
+    const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
+    const pinned = enabled.find((m) => m.id === pinnedId)
+    const fit = ranked(enabled, phase)
+    const candidates = pinned ? [pinned] : (fit.length ? fit : ranked(enabled, 'chat')).slice(0, AUTO_ATTEMPTS)
+    if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
+    let last: unknown
+    for (const model of candidates) {
+      let empty = false
+      try {
+        const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
+        const maxTokens = RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS
+        let text = ''
+        for await (const delta of p.stream(messages, { model: model.name, json: model.json, maxTokens, signal })) text += delta
+        if (text) return text
+        empty = true
+        throw new Error(t('provider.empty'))
+      } catch (e) {
+        if (signal.aborted) throw e
+        last = explain(e)
+        // Only failures of the model itself flag it, as in chat.
+        if (empty || (e instanceof ProviderError && MODEL_FAILURES.includes(e.code))) setModelCheck(db, model.id, messageOf(last))
+      }
+    }
+    throw last
+  }
+  return research(question, mode, {
+    ask,
+    search: (query, count) => search.search(query, count, signal),
+    read: async (url) => {
+      const page = await fetchPage(url, { signal, allowed: pageAllowed })
+      return { url: page.url, ...(await readable(page)) }
+    },
+    progress: (p) => {
+      if (!wc.isDestroyed()) wc.send('research:progress', chatId, p)
+    },
+    signal
+  })
 }
 
 function provider(id: number) {
@@ -248,12 +328,35 @@ app.whenReady().then(() => {
   // Every answer or failure updates the model's check, so "Automatic" learns which models work.
   handle(
     'messages:send',
-    (a) => a.length === 2 && isId(a[0]) && isText(a[1], MESSAGE_MAX),
-    async (chatId, content, sender) => {
+    (a) => a.length === 3 && isId(a[0]) && isText(a[1], MESSAGE_MAX) && (a[2] === 'chat' || modes.includes(a[2] as Mode)),
+    async (chatId, content, mode, sender) => {
       const id = chatId as number
       const chat = getChat(db, id)
       if (!chat) throw new Error(`Unknown chat ${id}`)
       if (running.has(id)) throw new Error(t('chat.busy'))
+      if (mode !== 'chat') {
+        const controller = new AbortController()
+        const timeout = AbortSignal.timeout(RESEARCH_TIMEOUT_S * 1000)
+        running.set(id, controller)
+        let result: { report: string; sources: Source[] }
+        try {
+          const signal = AbortSignal.any([controller.signal, timeout])
+          result = await runResearch(id, content as string, mode as Mode, chat.model_id, signal, sender as WebContents)
+        } catch (e) {
+          if (controller.signal.aborted) return null // stopped: a half-done report is not kept
+          if (timeout.aborted) throw new Error(t('models.checkTimeout', { seconds: String(RESEARCH_TIMEOUT_S) }), { cause: e })
+          throw explain(e)
+        } finally {
+          running.delete(id)
+        }
+        if (!getChat(db, id)) return null // chat deleted meanwhile
+        // Model output is checked: only numbers of sources it was actually given become citations.
+        const { report, sources } = result
+        const citations = citedNumbers(report)
+          .filter((n) => n >= 1 && n <= sources.length)
+          .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
+        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources)]
+      }
       const enabled = listModels(db).filter((m) => m.enabled)
       const pinned = enabled.find((m) => m.id === chat.model_id)
       const candidates = pinned ? [pinned] : ranked(enabled, 'chat').slice(0, AUTO_ATTEMPTS)
@@ -365,6 +468,18 @@ app.whenReady().then(() => {
     return { chatId: id, errors }
   })
 
+  handle('search:get', (a) => a.length === 0, () => getSearchEngine(db))
+  // Changing the engine drops its key (see setSearchEngine): a key never goes to an endpoint it was not entered for.
+  handle('search:set', (a) => a.length === 1 && (a[0] === null || isSearchInput(a[0])), (input) => setSearchEngine(db, input as SearchInput | null))
+  // One-way, like the providers' keys.
+  handle('search:setKey', (a) => a.length === 1 && (a[0] === null || isApiKey(a[0])), async (key) => {
+    const engine = getSearchEngine(db)
+    if (!engine) throw new Error(t('research.noEngine'))
+    if (key === null) return setSearchKey(db, null)
+    if (!keyAllowed(engine.base_url)) throw new Error(t('provider.keyHttp'))
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error(t('provider.noEncryption'))
+    setSearchKey(db, await safeStorage.encryptStringAsync(key as string))
+  })
   handle('providers:list', (a) => a.length === 0, () => listProviders(db))
   handle('providers:create', (a) => a.length === 1 && isProviderInput(a[0]), (input) => createProvider(db, input as ProviderInput))
   handle('providers:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteProvider(db, id as number))

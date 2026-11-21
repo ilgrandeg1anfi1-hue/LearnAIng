@@ -1422,3 +1422,62 @@ button.destructive:hover:not(:disabled),
     grid-template-columns: 1fr;
   }
 }
+
+/* Research: mode next to the model picker, live progress in place of the typing dots, sources under the report. */
+.mode-picker {
+  flex: none;
+  max-width: 35%;
+}
+
+.composer-meta .hint {
+  margin-left: auto;
+}
+
+.progress {
+  margin: 0.5rem 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.sources {
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+}
+
+.sources summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sources ol {
+  margin: 0.5rem 0 0;
+  padding-left: 1.75rem;
+}
+
+.sources li {
+  margin: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.sources a,
+.evidence .source-url a {
+  color: var(--link);
+}
+
+.sources .host {
+  margin-left: 0.5rem;
+  color: var(--muted);
+}
+
+.evidence .source-url {
+  margin: -0.5rem 0 1rem;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+/* Narrow windows: model and mode pickers fill the row; the keyboard hint would wrap it to a second line. */
+@media (max-width: 760px) {
+  .composer-meta .hint {
+    display: none;
+  }
+}

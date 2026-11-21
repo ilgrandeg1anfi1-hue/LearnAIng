@@ -46,6 +46,7 @@
     "electron-winstaller": false
   },
   "dependencies": {
+    "@mozilla/readability": "0.6.0",
     "linkedom": "0.18.15",
     "mammoth": "1.13.0",
     "pdfjs-dist": "6.5.438"

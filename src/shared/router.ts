@@ -14,9 +14,10 @@ export type Routable = {
 }
 type Rule = { prefer: 'best' | 'cheap'; json?: boolean; minContext?: number }
 
-/** What each phase needs. Only `chat` runs today; the others are the research pipeline's (Phase 4). */
+/** What each phase needs: `chat` for plain chat, the others for the research pipeline (src/main/research.ts). */
 export const rules = {
   chat: { prefer: 'best' },
+  plan: { prefer: 'cheap', json: true },
   extract: { prefer: 'cheap', json: true },
   synthesize: { prefer: 'best', minContext: 32_000 }
 } satisfies Record<string, Rule>

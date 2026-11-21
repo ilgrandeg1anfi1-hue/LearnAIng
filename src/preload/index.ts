@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { ModelMeta, ProviderInput, Settings } from '../main/security'
-import type { Chat, Citation, Document, Message, Model, Provider } from '../main/store'
+import type { Mode, Progress, Source } from '../main/research'
+import type { ModelMeta, ProviderInput, SearchInput, Settings } from '../main/security'
+import type { Chat, Citation, Document, Message, Model, Provider, SearchEngine } from '../main/store'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
 const api = {
@@ -12,9 +13,12 @@ const api = {
   /** null = automatic model choice. */
   setChatModel: (chatId: number, modelId: number | null): Promise<void> => ipcRenderer.invoke('chats:setModel', chatId, modelId),
   listMessages: (chatId: number): Promise<Message[]> => ipcRenderer.invoke('messages:list', chatId),
-  /** Streams the reply through onDelta; resolves to the saved pair, or null if stopped before any text. */
-  sendMessage: (chatId: number, content: string): Promise<[Message, Message] | null> =>
-    ipcRenderer.invoke('messages:send', chatId, content),
+  /**
+   * 'chat': streams the reply through onDelta; resolves to the saved pair, or null if stopped before any text.
+   * 'normal' / 'deep': web research, progress through onProgress; resolves to the question and its report, or null if stopped.
+   */
+  sendMessage: (chatId: number, content: string, mode: 'chat' | Mode): Promise<[Message, Message] | null> =>
+    ipcRenderer.invoke('messages:send', chatId, content, mode),
   cancelMessage: (chatId: number): Promise<void> => ipcRenderer.invoke('messages:cancel', chatId),
   /** Subscribes to reply deltas; returns the unsubscribe function. */
   onDelta: (listener: (chatId: number, text: string) => void): (() => void) => {
@@ -22,6 +26,17 @@ const api = {
     ipcRenderer.on('messages:delta', wrapped)
     return () => ipcRenderer.off('messages:delta', wrapped)
   },
+  /** Subscribes to research progress; returns the unsubscribe function. */
+  onProgress: (listener: (chatId: number, progress: Progress) => void): (() => void) => {
+    const wrapped = (_event: IpcRendererEvent, chatId: number, progress: Progress) => listener(chatId, progress)
+    ipcRenderer.on('research:progress', wrapped)
+    return () => ipcRenderer.off('research:progress', wrapped)
+  },
+  /** The web search engine for research, or null. Its key, like the providers' keys, never comes back: only `has_key`. */
+  getSearchEngine: (): Promise<SearchEngine | null> => ipcRenderer.invoke('search:get'),
+  /** Replaces the engine (its key is removed with it). */
+  setSearchEngine: (input: SearchInput | null): Promise<void> => ipcRenderer.invoke('search:set', input),
+  setSearchKey: (key: string | null): Promise<void> => ipcRenderer.invoke('search:setKey', key),
   listDocuments: (chatId: number): Promise<Document[]> => ipcRenderer.invoke('docs:list', chatId),
   /**
    * Opens the system file dialog and adds the chosen files to the chat (null: to a new chat named after the first file).
@@ -49,4 +64,4 @@ const api = {
 contextBridge.exposeInMainWorld('api', api)
 
 export type Api = typeof api
-export type { Chat, Citation, Document, Message, Model, ModelMeta, Provider, ProviderInput, Settings }
+export type { Chat, Citation, Document, Message, Mode, Model, ModelMeta, Progress, Provider, ProviderInput, SearchEngine, SearchInput, Settings, Source }

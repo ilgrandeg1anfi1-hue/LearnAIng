@@ -1,5 +1,7 @@
 // Pure checks used at the main-process trust boundary (no electron import so Vitest can run them).
+import { BlockList, isIP } from 'node:net'
 import { kinds, type Kind } from './providers'
+import { searchKinds, type SearchKind } from './search'
 
 /** True only if the IPC sender frame is our renderer page (same file path, or same dev-server origin). */
 export function isTrustedSender(frameUrl: string | undefined, rendererUrl: string): boolean {
@@ -59,6 +61,13 @@ export function isEndpoint(v: unknown): v is string {
 /** Exactly { name, kind, base_url }. */
 export function isProviderInput(v: unknown): v is ProviderInput {
   return isRecord(v) && hasKeys(v, ['name', 'kind', 'base_url']) && isText(v.name, 100) && kinds.includes(v.kind as Kind) && isEndpoint(v.base_url)
+}
+
+export type SearchInput = { kind: SearchKind; base_url: string }
+
+/** Exactly { kind, base_url }. */
+export function isSearchInput(v: unknown): v is SearchInput {
+  return isRecord(v) && hasKeys(v, ['kind', 'base_url']) && searchKinds.includes(v.kind as SearchKind) && isEndpoint(v.base_url)
 }
 
 /** Printable ASCII without spaces: what API keys look like, and always a valid header value. */
@@ -154,4 +163,27 @@ export function redactKey(text: string, key: string | undefined): string {
     }
   }
   return out
+}
+
+// Everything that is not the public internet: this machine, private and shared networks, link-local (cloud metadata at
+// 169.254.169.254), documentation, benchmark, multicast and reserved ranges, and IPv6 forms that tunnel to IPv4 (NAT64, 6to4, Teredo).
+// IPv4-mapped IPv6 (::ffff:a.b.c.d) is checked against the IPv4 rules by BlockList itself.
+const NOT_PUBLIC = new BlockList()
+for (const [net, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]
+] as const) NOT_PUBLIC.addSubnet(net, prefix, 'ipv4')
+for (const [net, prefix] of [
+  ['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]
+] as const) NOT_PUBLIC.addSubnet(net, prefix, 'ipv6')
+
+/** An IP address on the public internet. Anything that is not a valid address is not public. */
+export function isPublicAddress(ip: string): boolean {
+  const family = isIP(ip)
+  if (!family) return false
+  // Outside global unicast (2000::/3) nothing is public, except IPv4-mapped addresses, judged as IPv4 below.
+  if (family === 6 && !/^[23]/.test(ip) && !/^::ffff:/i.test(ip)) return false
+  return !NOT_PUBLIC.check(ip, family === 4 ? 'ipv4' : 'ipv6')
 }

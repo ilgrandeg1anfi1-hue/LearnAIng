@@ -13,9 +13,11 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
  * Given document excerpts (system message), the answer ends with " [1] [9]": a real citation and one out of range.
  * Keyword rewrites for document search (system message with "search keywords") answer with the question, the earlier user turns
  * and a synonym ("impollinatori" → "bombi"); they are recorded with `rewrite: true` and the fenced `user` text, so chat assertions skip them.
+ * Research requests (plan / extract / report prompts) answer JSON: one query "api", the first line of each page as its fact
+ * (pages saying OFFTOPIC are not relevant), and after 1 s a report citing [1] and an unknown [7]; recorded with `research: true`.
  */
 export async function startMockProvider() {
-  const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; user?: string }[] = []
+  const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; research?: boolean; user?: string }[] = []
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/v1/models') {
       requests.push({ authorization: req.headers.authorization })
@@ -28,6 +30,22 @@ export async function startMockProvider() {
       const { model, messages } = JSON.parse(body) as { model: string; messages: { role: string; content: string }[] }
       const system = messages.find((m) => m.role === 'system')?.content
       const last = messages.at(-1)!.content
+      const systems = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n')
+      const research = /You plan web searches|You extract facts|research report/.exec(systems)?.[0]
+      if (research) {
+        requests.push({ authorization: req.headers.authorization, model, research: true, user: last })
+        const reply = (json: unknown) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(json) } }] })}\n\ndata: [DONE]\n\n`)
+        }
+        if (research === 'You plan web searches') return reply({ queries: ['api'] })
+        if (research === 'You extract facts') {
+          const text = /<page[^>]*>\n([^\n]*)/.exec(last)?.[1] ?? ''
+          return reply(text.includes('OFFTOPIC') ? { relevant: false, facts: [] } : { relevant: true, facts: [text] })
+        }
+        setTimeout(() => reply({ report: '## Risposta\n\nLe api impollinano gran parte delle colture [1]. Dato inventato [7].' }), 1000)
+        return
+      }
       if (system?.includes('search keywords')) {
         requests.push({ authorization: req.headers.authorization, model, rewrite: true, user: last })
         const question = /<question>([\s\S]*?)<\/question>/.exec(last)?.[1] ?? ''

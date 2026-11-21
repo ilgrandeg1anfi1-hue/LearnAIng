@@ -11,6 +11,8 @@ import {
   deleteProvider,
   getChat,
   getProviderKey,
+  getSearchEngine,
+  getSearchKey,
   getSettings,
   listChats,
   listMessages,
@@ -22,6 +24,8 @@ import {
   renameChat,
   setChatModel,
   setProviderKey,
+  setSearchEngine,
+  setSearchKey,
   setSetting,
   syncModels,
   updateModel
@@ -40,7 +44,7 @@ describe('migrations', () => {
     expect(version(db)).toBe(migrations.length)
     expect(tables(db)).toEqual([
       'chats', 'chunks', 'chunks_fts', 'chunks_fts_config', 'chunks_fts_data', 'chunks_fts_docsize', 'chunks_fts_idx',
-      'citations', 'documents', 'messages', 'models', 'provider_keys', 'providers', 'settings'
+      'citations', 'documents', 'messages', 'models', 'provider_keys', 'providers', 'search_engine', 'search_key', 'settings', 'sources'
     ])
   })
 
@@ -232,5 +236,45 @@ describe('providers and models', () => {
   it('rejects a chat model that does not exist', () => {
     const chat = createChat(db, 'c')
     expect(() => setChatModel(db, chat.id, 999)).toThrow()
+  })
+})
+
+describe('research storage', () => {
+  it('saves the sources of a report with it, and drops them with the chat', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    db.exec('PRAGMA foreign_keys = ON')
+    const chat = createChat(db, 'r')
+    const sources = [
+      { n: 1, url: 'https://a.example/x', title: 'A', text: 'fact a' },
+      { n: 2, url: 'https://b.example/y', title: 'B', text: 'fact b' }
+    ]
+    addMessage(db, chat.id, 'user', 'q')
+    const report = addMessage(db, chat.id, 'assistant', 'r [1]', [{ n: 1, document: 'A', page: null, text: 'fact a' }], sources)
+    expect(report.sources).toEqual(sources)
+    const [question, saved] = listMessages(db, chat.id)
+    expect(question.sources).toEqual([])
+    expect(saved.sources).toEqual(sources)
+    expect(saved.citations).toEqual([{ n: 1, document: 'A', page: null, text: 'fact a' }])
+    deleteChat(db, chat.id)
+    expect(db.prepare('SELECT count(*) AS n FROM sources').get()?.n).toBe(0)
+  })
+
+  it('keeps one search engine, and drops its key whenever the engine is replaced', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    db.exec('PRAGMA foreign_keys = ON')
+    expect(getSearchEngine(db)).toBeNull()
+    expect(() => setSearchKey(db, new Uint8Array([1]))).toThrow() // no engine yet
+    setSearchEngine(db, { kind: 'brave', base_url: 'https://api.search.brave.com/res/v1' })
+    setSearchKey(db, new Uint8Array([1, 2, 3]))
+    expect(getSearchEngine(db)).toEqual({ kind: 'brave', base_url: 'https://api.search.brave.com/res/v1', has_key: true })
+    expect(getSearchKey(db)).toEqual(new Uint8Array([1, 2, 3]))
+    // Same kind, other host: the key must not follow it there.
+    setSearchEngine(db, { kind: 'brave', base_url: 'https://evil.example/v1' })
+    expect(getSearchEngine(db)).toEqual({ kind: 'brave', base_url: 'https://evil.example/v1', has_key: false })
+    expect(getSearchKey(db)).toBeUndefined()
+    setSearchEngine(db, null)
+    expect(getSearchEngine(db)).toBeNull()
   })
 })

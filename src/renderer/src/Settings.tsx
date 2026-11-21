@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { Model, ModelMeta, Provider } from '../../preload'
+import type { Model, ModelMeta, Provider, SearchEngine, SearchInput } from '../../preload'
 import type { Key } from '../../shared/i18n'
-import { presets } from '../../shared/presets'
+import { presets, searchPresets } from '../../shared/presets'
 
 type T = (key: Key, vars?: Record<string, string>) => string
 /** Runs a change, then reloads providers and models; errors go to the app's error bar. */
@@ -16,15 +16,17 @@ const CHECK_PARALLEL = 4
 export default function Settings({ t, onClose, onError }: { t: T; onClose: () => void; onError: (e: unknown) => void }) {
   const [providers, setProviders] = useState<Provider[]>([])
   const [models, setModels] = useState<Model[]>([])
+  const [engine, setEngine] = useState<SearchEngine | null | undefined>(undefined) // undefined = not loaded yet
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const pending = useRef(0) // actions in flight: busy stays on until the last one ends
 
   const reload = useCallback(
     () =>
-      Promise.all([window.api.listProviders(), window.api.listModels()]).then(([p, m]) => {
+      Promise.all([window.api.listProviders(), window.api.listModels(), window.api.getSearchEngine()]).then(([p, m, e]) => {
         setProviders(p)
         setModels(m)
+        setEngine(e)
       }),
     []
   )
@@ -97,6 +99,9 @@ export default function Settings({ t, onClose, onError }: { t: T; onClose: () =>
         ))}
 
         <AddProvider t={t} run={run} busy={busy} />
+
+        {/* Remounted when the saved engine changes, so the form starts from it. */}
+        {engine !== undefined && <SearchSettings key={`${engine?.kind}|${engine?.base_url}`} engine={engine} t={t} run={run} busy={busy} />}
       </div>
     </section>
   )
@@ -502,6 +507,64 @@ function AddProvider({ t, run, busy }: { t: T; run: Run; busy: boolean }) {
       </label>
       <button type="submit" className="primary" disabled={busy || !name.trim() || !url.trim()}>
         {t('provider.add')}
+      </button>
+    </form>
+  )
+}
+
+/** The web search engine used by research. Changing engine or endpoint drops the saved key (main does it too). */
+function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null; t: T; run: Run; busy: boolean }) {
+  const [kind, setKind] = useState<SearchInput['kind']>(engine?.kind ?? 'searxng')
+  const [url, setUrl] = useState(engine?.base_url ?? searchPresets.searxng.base_url)
+  const [key, setKey] = useState('')
+  const changed = !engine || engine.kind !== kind || engine.base_url !== url.trim()
+
+  function save(e: FormEvent) {
+    e.preventDefault()
+    void run(async () => {
+      if (changed) await window.api.setSearchEngine({ kind, base_url: url.trim() })
+      if (kind === 'brave' && key.trim()) await window.api.setSearchKey(key.trim())
+      setKey('')
+    })
+  }
+
+  return (
+    <form className="provider add" onSubmit={save} aria-labelledby="search-engine">
+      <h2 id="search-engine">{t('search.title')}</h2>
+      <p className="muted">{t('search.note')}</p>
+      <label>
+        {t('search.engine')}
+        <select
+          value={kind}
+          onChange={(e) => {
+            const next = e.target.value as SearchInput['kind']
+            setKind(next)
+            setUrl(engine?.kind === next ? engine.base_url : searchPresets[next].base_url)
+          }}
+        >
+          {Object.entries(searchPresets).map(([k, p]) => (
+            <option key={k} value={k}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        {t('provider.endpoint')}
+        <input value={url} required spellCheck={false} onChange={(e) => setUrl(e.target.value)} />
+      </label>
+      {kind === 'brave' && (
+        <label>
+          {t('search.key')}
+          {!changed && engine?.has_key && <span className="key-state set"> ● {t('provider.keySet')}</span>}
+          <input type="password" value={key} autoComplete="off" spellCheck={false} placeholder={t('provider.keyPlaceholder')} onChange={(e) => setKey(e.target.value)} />
+        </label>
+      )}
+      <p role="status" className="muted">
+        {engine ? t('search.current', { name: searchPresets[engine.kind].name, url: engine.base_url }) : t('search.none')}
+      </p>
+      <button type="submit" className="primary" disabled={busy || !url.trim() || (!changed && !key.trim())}>
+        {t('search.save')}
       </button>
     </form>
   )

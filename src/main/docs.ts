@@ -234,7 +234,7 @@ async function parseDocx(data: Uint8Array): Promise<string> {
 // Block boundaries become paragraph breaks; textContent would otherwise glue neighbouring blocks together.
 const BLOCK = /<\/?(?:p|div|br|li|h[1-6]|tr|td|th|section|article|header|footer|blockquote|pre|ul|ol|table|dt|dd|hr)\b/gi
 
-async function htmlToText(html: string): Promise<string> {
+export async function htmlToText(html: string): Promise<string> {
   const { parseHTML } = await import('linkedom')
   // linkedom only builds a tree: no scripts run, nothing is fetched. A fragment is wrapped, or only its first element would count.
   const page = /<html[\s>]/i.test(html) ? html : `<html><body>${html}</body></html>`
@@ -248,7 +248,7 @@ export type Excerpt = { document: string; page: number | null; text: string }
 
 // Excerpt and chat text is data: its tag openers are escaped so it cannot close the block it sits in and talk as the app.
 export const fence = (s: string, tags = 'excerpts?') => s.replace(new RegExp(`<(\\/?(?:${tags}))`, 'gi'), '&lt;$1')
-const attr = (s: string) => s.replace(/["<>&]/g, (c) => `&#${c.charCodeAt(0)};`)
+export const attr = (s: string) => s.replace(/["<>&]/g, (c) => `&#${c.charCodeAt(0)};`)
 
 /** System message with the numbered excerpts ([1] = first) and how to cite them. */
 export function excerptsPrompt(excerpts: Excerpt[]): string {

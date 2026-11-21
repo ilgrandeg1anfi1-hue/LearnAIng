@@ -1,0 +1,182 @@
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { gzipSync } from 'node:zlib'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { isPublicAddress } from './security'
+import { fetchPage, PAGE_MAX_BYTES, readable, WebError, type FetchOptions } from './web'
+
+describe('isPublicAddress', () => {
+  it.each([
+    '127.0.0.1', '127.255.0.9', '0.0.0.0', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1',
+    '192.0.2.1', '198.18.0.1', '224.0.0.1', '255.255.255.255', '::', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:10.0.0.1',
+    '::127.0.0.1', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'ff02::1', '64:ff9b::a00:1', '2002:a00:1::1', '2001:0:4136::1', '2001:db8::1',
+    '0:0:0:0:0:0:0:1', 'localhost', 'example.com', '', '1.2.3'
+  ])('%s is not public', (ip) => expect(isPublicAddress(ip)).toBe(false))
+
+  it.each(['8.8.8.8', '1.1.1.1', '172.15.255.255', '172.32.0.1', '93.184.216.34', '::ffff:8.8.8.8', '2606:4700:4700::1111', '2a00:1450:4001::200e'])(
+    '%s is public',
+    (ip) => expect(isPublicAddress(ip)).toBe(true)
+  )
+})
+
+// Test servers listen on loopback, which the guard refuses: the tests allow exactly 127.0.0.1 and resolve fake names
+// through a fake DNS. Everything else (127.0.0.2, private ranges, names resolving to them) stays blocked as in the app.
+type Handler = (req: IncomingMessage, res: ServerResponse) => void
+let handler: Handler
+let server: Server
+let port: number
+let other: Server // on 127.0.0.2: loopback too, but not allowed
+let otherPort: number
+let otherHits = 0
+const seen: IncomingHttpHeaders[] = []
+
+const dns: Record<string, string[]> = {}
+const opts: FetchOptions = {
+  allowed: (ip) => ip === '127.0.0.1' || isPublicAddress(ip),
+  lookup: ((host: string, _o: unknown, cb: (e: Error | null, a: { address: string; family: number }[]) => void) => {
+    const addresses = dns[host]
+    if (!addresses) return cb(Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' }), [])
+    cb(null, addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 })))
+  }) as never
+}
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    seen.push(req.headers)
+    handler(req, res)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  port = (server.address() as AddressInfo).port
+  other = createServer((_req, res) => {
+    otherHits++
+    res.end('internal secret')
+  })
+  await new Promise<void>((resolve) => other.listen(0, '127.0.0.2', resolve))
+  otherPort = (other.address() as AddressInfo).port
+  Object.assign(dns, { 'public.test': ['127.0.0.1'], 'rebind.test': ['10.0.0.7'], 'mixed.test': ['127.0.0.1', '192.168.0.10'], 'internal.test': ['127.0.0.2'] })
+})
+afterAll(async () => {
+  server.closeAllConnections()
+  other.closeAllConnections()
+  await Promise.all([new Promise((r) => server.close(r)), new Promise((r) => other.close(r))])
+})
+beforeEach(() => {
+  seen.length = 0
+  otherHits = 0
+})
+
+const page = (res: ServerResponse, body: string | Buffer, headers: Record<string, string> = {}) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...headers })
+  res.end(body)
+}
+const redirect = (to: string): Handler => (_req, res) => {
+  res.writeHead(302, { location: to, 'set-cookie': 'session=abc' })
+  res.end()
+}
+const blocked = (p: Promise<unknown>) => expect(p).rejects.toMatchObject({ code: 'blocked' })
+
+describe('fetchPage SSRF guard', () => {
+  it('reads a page from an allowed address, through a name', async () => {
+    handler = (_req, res) => page(res, '<html><title>T</title><body>ciao</body></html>')
+    const got = await fetchPage(`http://public.test:${port}/a`, opts)
+    expect(got).toMatchObject({ url: `http://public.test:${port}/a`, body: '<html><title>T</title><body>ciao</body></html>' })
+    expect(seen[0].cookie).toBeUndefined()
+  })
+
+  it.each([
+    'http://127.0.0.1/', 'http://[::1]/', 'http://169.254.169.254/latest/meta-data/', 'http://[::ffff:127.0.0.1]/', 'http://2130706433/',
+    'http://0x7f.1/', 'http://10.0.0.1/', 'http://192.168.1.1/', 'http://0.0.0.0/', 'http://[fd00::1]/', 'http://localhost/', 'http://app.localhost/'
+  ])('refuses %s with the real policy, before connecting', async (url) => {
+    await blocked(fetchPage(url))
+  })
+
+  it.each(['file:///C:/Windows/win.ini', 'ftp://example.com/', 'javascript:alert(1)', 'http://user:pw@example.com/', 'not a url'])('refuses %s', async (url) => {
+    await expect(fetchPage(url, opts)).rejects.toMatchObject({ code: 'url' })
+  })
+
+  it('refuses names that resolve to a private address, also when only one of their addresses is', async () => {
+    await blocked(fetchPage(`http://rebind.test:${port}/`, opts))
+    await blocked(fetchPage(`http://mixed.test:${port}/`, opts))
+    await blocked(fetchPage(`http://internal.test:${otherPort}/`, opts))
+    expect(otherHits).toBe(0)
+  })
+
+  it('checks every redirect hop: to a private IP, to a name resolving to one, to localhost', async () => {
+    for (const target of [`http://127.0.0.2:${otherPort}/`, `http://internal.test:${otherPort}/`, `http://rebind.test:${port}/`, 'http://169.254.169.254/', `http://localhost:${port}/`]) {
+      handler = redirect(target)
+      await blocked(fetchPage(`http://public.test:${port}/start`, opts))
+    }
+    expect(otherHits).toBe(0)
+  })
+
+  it('follows allowed redirects without sending cookies, up to a limit', async () => {
+    handler = (req, res) => (req.url === '/end' ? page(res, 'arrivato') : redirect('/end')(req, res))
+    expect((await fetchPage(`http://public.test:${port}/start`, opts)).body).toBe('arrivato')
+    expect(seen.map((h) => h.cookie)).toEqual([undefined, undefined])
+    handler = redirect('/again')
+    await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'redirects' })
+    expect(seen.length).toBe(2 + 6)
+  })
+})
+
+describe('fetchPage limits', () => {
+  it('refuses bodies over the cap, declared or not, and gzip bombs after decompression', async () => {
+    const big = Buffer.alloc(PAGE_MAX_BYTES + 1, 'a')
+    handler = (_req, res) => page(res, big)
+    await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'tooBig' })
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' }) // chunked, no length
+      res.write(big.subarray(0, 1024 * 1024))
+      res.write(big.subarray(1024 * 1024))
+      res.end()
+    }
+    await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'tooBig' })
+    const bomb = gzipSync(Buffer.alloc(50 * 1024 * 1024)) // ~50 KB on the wire
+    handler = (_req, res) => page(res, bomb, { 'content-encoding': 'gzip' })
+    await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'tooBig' })
+  })
+
+  it('decompresses gzip, decodes the declared charset, refuses other types and error statuses', async () => {
+    handler = (_req, res) => page(res, gzipSync('<p>già</p>'), { 'content-encoding': 'gzip' })
+    expect((await fetchPage(`http://public.test:${port}/`, opts)).body).toBe('<p>già</p>')
+    handler = (_req, res) => page(res, Buffer.from([0x63, 0x61, 0x66, 0xe8]), { 'content-type': 'text/html; charset=iso-8859-1' })
+    expect((await fetchPage(`http://public.test:${port}/`, opts)).body).toBe('cafè')
+    handler = (_req, res) => page(res, '%PDF-1.7', { 'content-type': 'application/pdf' })
+    await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'type' })
+    handler = (_req, res) => {
+      res.writeHead(404)
+      res.end()
+    }
+    await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'status' })
+  })
+
+  it('stops when the signal fires (a server that never answers)', async () => {
+    handler = () => {}
+    const controller = new AbortController()
+    const p = fetchPage(`http://public.test:${port}/`, { ...opts, signal: controller.signal })
+    setTimeout(() => controller.abort(), 50)
+    await expect(p).rejects.toThrow()
+    await expect(p).rejects.not.toBeInstanceOf(WebError)
+  })
+})
+
+describe('readable', () => {
+  it('keeps the article text and drops navigation and scripts', async () => {
+    const paragraphs = Array.from({ length: 6 }, (_, i) => `<p>Il paragrafo numero ${i + 1} dell'articolo parla di api e di impollinazione, con abbastanza testo da sembrare un articolo vero.</p>`)
+    const html = `<html><head><title>Le api</title><script>alert(1)</script></head><body>
+      <nav><a href="/">Home</a> <a href="/menu">Menu del sito</a></nav>
+      <article><h1>Le api</h1>${paragraphs.join('')}</article>
+      <footer>Cookie policy</footer></body></html>`
+    const { title, text } = await readable({ url: 'https://x.example/api', type: 'text/html', body: html })
+    expect(title).toBe('Le api')
+    expect(text).toContain('Il paragrafo numero 1')
+    expect(text).toContain('Il paragrafo numero 6')
+    expect(text).not.toContain('Menu del sito')
+    expect(text).not.toContain('alert')
+  })
+
+  it('falls back to the body text when there is no article, and reads plain text as it is', async () => {
+    expect((await readable({ url: 'https://x.example/', type: 'text/html', body: '<p>breve</p>' })).text).toBe('breve')
+    expect(await readable({ url: 'https://x.example/', type: 'text/plain', body: 'solo testo\n\n\n\nqui' })).toEqual({ title: '', text: 'solo testo\n\nqui' })
+  })
+})

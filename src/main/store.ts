@@ -2,6 +2,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { indexText, type Excerpt, type Part } from './docs'
 import type { Discovered, Kind } from './providers'
+import type { Source } from './research'
+import type { SearchKind } from './search'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
 /** `model_id`: model chosen by hand for this chat; null = automatic (router). */
@@ -9,7 +11,10 @@ export type Chat = { id: number; title: string; created_at: number; updated_at: 
 export type Role = 'user' | 'assistant'
 /** An excerpt an answer cited as [n], copied when the answer was saved: it survives the document's deletion. */
 export type Citation = Excerpt & { n: number }
-export type Message = { id: number; chat_id: number; role: Role; content: string; created_at: number; citations: Citation[] }
+/** `sources`: the web pages a research report was written from, [n] = sources[n - 1]; empty for chat answers. */
+export type Message = { id: number; chat_id: number; role: Role; content: string; created_at: number; citations: Citation[]; sources: Source[] }
+/** The configured web search engine: whether a key exists, never the key. */
+export type SearchEngine = { kind: SearchKind; base_url: string; has_key: boolean }
 /** An uploaded file of one chat; its text lives in `chunks`. `pages` only for PDFs. */
 export type Document = { id: number; chat_id: number; name: string; kind: string; size: number; pages: number | null; chunks: number; created_at: number }
 /** A chunk found by a search, best first. */
@@ -120,7 +125,25 @@ export const migrations = [
    CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
      DELETE FROM chunks_fts WHERE rowid = old.id;
    END;
-   INSERT INTO chunks_fts (rowid, text) SELECT id, index_text(text) FROM chunks;`
+   INSERT INTO chunks_fts (rowid, text) SELECT id, index_text(text) FROM chunks;`,
+  // 6: web research. One search engine (one row), its key in its own table like the providers' keys; the sources of each report.
+  `CREATE TABLE search_engine (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     kind TEXT NOT NULL CHECK (kind IN ('brave', 'searxng')),
+     base_url TEXT NOT NULL
+   );
+   CREATE TABLE search_key (
+     id INTEGER PRIMARY KEY CHECK (id = 1) REFERENCES search_engine(id) ON DELETE CASCADE,
+     key BLOB NOT NULL
+   );
+   CREATE TABLE sources (
+     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+     n INTEGER NOT NULL,
+     url TEXT NOT NULL,
+     title TEXT NOT NULL,
+     text TEXT NOT NULL,
+     PRIMARY KEY (message_id, n)
+   );`
 ]
 
 /**
@@ -198,24 +221,33 @@ export function deleteChat(db: DatabaseSync, id: number): void {
 }
 
 export function listMessages(db: DatabaseSync, chatId: number): Message[] {
-  const messages = db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id').all(chatId) as Omit<Message, 'citations'>[]
+  const messages = db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id').all(chatId) as Omit<Message, 'citations' | 'sources'>[]
   const citations = db
     .prepare('SELECT c.* FROM citations c JOIN messages m ON m.id = c.message_id WHERE m.chat_id = ? ORDER BY c.message_id, c.n')
     .all(chatId) as (Citation & { message_id: number })[]
-  return messages.map((m) => ({ ...m, citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })) }))
+  const sources = db
+    .prepare('SELECT s.* FROM sources s JOIN messages m ON m.id = s.message_id WHERE m.chat_id = ? ORDER BY s.message_id, s.n')
+    .all(chatId) as (Source & { message_id: number })[]
+  return messages.map((m) => ({
+    ...m,
+    citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })),
+    sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text }))
+  }))
 }
 
 /** Throws if the chat does not exist (foreign key). Bumps the chat to the top of the list. */
-export function addMessage(db: DatabaseSync, chatId: number, role: Role, content: string, citations: Citation[] = []): Message {
+export function addMessage(db: DatabaseSync, chatId: number, role: Role, content: string, citations: Citation[] = [], sources: Source[] = []): Message {
   const now = Date.now()
   return transaction(db, () => {
     const message = db
       .prepare('INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?) RETURNING *')
-      .get(chatId, role, content, now) as Omit<Message, 'citations'>
+      .get(chatId, role, content, now) as Omit<Message, 'citations' | 'sources'>
     const insert = db.prepare('INSERT INTO citations (message_id, n, document, page, text) VALUES (?, ?, ?, ?, ?)')
     for (const c of citations) insert.run(message.id, c.n, c.document, c.page, c.text)
+    const source = db.prepare('INSERT INTO sources (message_id, n, url, title, text) VALUES (?, ?, ?, ?, ?)')
+    for (const s of sources) source.run(message.id, s.n, s.url, s.title, s.text)
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    return { ...message, citations }
+    return { ...message, citations, sources }
   })
 }
 
@@ -350,4 +382,29 @@ export function updateModel(db: DatabaseSync, id: number, m: ModelMeta): void {
 /** Records whether the model just answered (`error` null) or failed, and when. */
 export function setModelCheck(db: DatabaseSync, id: number, error: string | null): void {
   db.prepare('UPDATE models SET checked_at = ?, check_error = ? WHERE id = ?').run(Date.now(), error, id)
+}
+
+export function getSearchEngine(db: DatabaseSync): SearchEngine | null {
+  const row = db
+    .prepare('SELECT kind, base_url, EXISTS (SELECT 1 FROM search_key) AS has_key FROM search_engine WHERE id = 1')
+    .get() as (Omit<SearchEngine, 'has_key'> & { has_key: number }) | undefined
+  return row ? { ...row, has_key: row.has_key === 1 } : null
+}
+
+/** Replaces the search engine; the old key goes with it, so it can never be sent to the new endpoint. null = none. */
+export function setSearchEngine(db: DatabaseSync, engine: { kind: SearchKind; base_url: string } | null): void {
+  transaction(db, () => {
+    db.prepare('DELETE FROM search_engine').run()
+    if (engine) db.prepare('INSERT INTO search_engine (id, kind, base_url) VALUES (1, ?, ?)').run(engine.kind, engine.base_url)
+  })
+}
+
+/** Encrypted key (safeStorage) or null to remove it. Throws if no engine is set (foreign key). */
+export function setSearchKey(db: DatabaseSync, encrypted: Uint8Array | null): void {
+  if (encrypted === null) db.prepare('DELETE FROM search_key').run()
+  else db.prepare('INSERT INTO search_key (id, key) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET key = excluded.key').run(encrypted)
+}
+
+export function getSearchKey(db: DatabaseSync): Uint8Array | undefined {
+  return (db.prepare('SELECT key FROM search_key WHERE id = 1').get() as { key: Uint8Array } | undefined)?.key
 }
