@@ -103,7 +103,7 @@
   "docs.scanned": "il PDF non contiene testo selezionabile: probabilmente è una scansione. Il riconoscimento del testo (OCR) non è supportato: usa un PDF con testo o convertilo prima con un programma OCR.",
   "docs.encrypted": "il PDF è protetto da password: rimuovi la protezione e riprova.",
   "docs.corrupt": "il file è danneggiato o non è nel formato indicato dalla sua estensione.",
-  "docs.heavy": "è troppo pesante o complesso da analizzare.",
+  "docs.heavy": "il file è troppo pesante o complesso da analizzare.",
   "cite.open": "Mostra la fonte {n}",
   "evidence.label": "Evidenza",
   "evidence.title": "Fonte [{n}]",

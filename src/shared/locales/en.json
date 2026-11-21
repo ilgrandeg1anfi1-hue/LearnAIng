@@ -103,7 +103,7 @@
   "docs.scanned": "the PDF has no selectable text: it is probably a scan. Text recognition (OCR) is not supported: use a PDF with text, or convert it with an OCR program first.",
   "docs.encrypted": "the PDF is password-protected: remove the protection and try again.",
   "docs.corrupt": "the file is damaged or not in the format its extension says.",
-  "docs.heavy": "is too heavy or complex to analyze.",
+  "docs.heavy": "the file is too heavy or complex to analyze.",
   "cite.open": "Show source {n}",
   "evidence.label": "Evidence",
   "evidence.title": "Source [{n}]",
