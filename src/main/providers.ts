@@ -239,13 +239,15 @@ async function errorText(c: Connection, res: Response): Promise<string> {
 
 /**
  * Every error leaves here with the key redacted, even if the server echoed it back whole, partly, JSON-escaped or URL-encoded.
- * Cut generously first (bounded work), mask, then cut for real: a key straddling the cut must not leave its first characters behind.
+ * Cut generously first (bounded work), mask, drop URL queries and fragments, then cut for real: a key straddling the cut must not leave its first characters behind.
  */
-const DETAIL_MAX = 300
+const DETAIL_MAX = 200
+const URL_QUERY = /(https?:\/\/[^\s?#]*)[?#]\S*/gi
 function fail(c: Connection, code: ErrorCode, detail: unknown): ProviderError {
   const text = String(detail) // stream error events may carry a non-string message
   const key = c.apiKey ?? ''
-  return new ProviderError(code, redactKey(text.slice(0, DETAIL_MAX + 6 * key.length), c.apiKey).slice(0, DETAIL_MAX))
+  const masked = redactKey(text.slice(0, DETAIL_MAX + 6 * key.length), c.apiKey)
+  return new ProviderError(code, masked.replace(URL_QUERY, '$1').slice(0, DETAIL_MAX))
 }
 
 const statusCode = (status: number): ErrorCode =>

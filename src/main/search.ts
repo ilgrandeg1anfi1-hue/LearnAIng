@@ -49,13 +49,13 @@ export function searchProvider(c: SearchConnection): SearchProvider {
       if (!res.ok) {
         const code = res.status === 401 || res.status === 403 ? 'auth' : res.status === 429 ? 'rateLimit' : 'server'
         // SearXNG answers 403 when the JSON format is not enabled in its settings.yml.
-        throw fail(c, code, `HTTP ${res.status}: ${text.slice(0, 300)}`)
+        throw fail(c, code, `HTTP ${res.status}: ${text}`)
       }
       let data: unknown
       try {
         data = JSON.parse(text)
       } catch {
-        throw fail(c, 'badResponse', text.slice(0, 200))
+        throw fail(c, 'badResponse', text)
       }
       type Raw = { url?: unknown; title?: unknown; description?: unknown; content?: unknown }
       const raw = (c.kind === 'brave' ? (data as { web?: { results?: unknown } })?.web?.results : (data as { results?: unknown })?.results) ?? []
@@ -77,8 +77,13 @@ const isWebUrl = (v: unknown): v is string => {
 // Brave marks query terms with <strong>; nothing here is rendered as HTML anyway.
 const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/<[^>]*>/g, '').trim().slice(0, max) : '')
 
+// Same order as providers.ts: cut generously, mask the key, drop URL queries and fragments, then cut for real.
+const DETAIL_MAX = 200
+const URL_QUERY = /(https?:\/\/[^\s?#]*)[?#]\S*/gi
 function fail(c: SearchConnection, code: SearchErrorCode, detail: string) {
-  return new SearchError(code, redactKey(detail, c.apiKey))
+  const key = c.apiKey ?? ''
+  const masked = redactKey(detail.slice(0, DETAIL_MAX + 6 * key.length), c.apiKey)
+  return new SearchError(code, masked.replace(URL_QUERY, '$1').slice(0, DETAIL_MAX))
 }
 
 async function readText(c: SearchConnection, res: Response): Promise<string> {
