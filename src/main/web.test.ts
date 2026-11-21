@@ -1,9 +1,12 @@
-import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import http, { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import https from 'node:https'
 import type { AddressInfo } from 'node:net'
+import { Worker } from 'node:worker_threads'
 import { gzipSync } from 'node:zlib'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isPublicAddress } from './security'
-import { fetchPage, PAGE_MAX_BYTES, readable, WebError, type FetchOptions } from './web'
+import { fetchPage, PAGE_MAX_BYTES, runReadable, WebError, type FetchOptions } from './web'
+import { readableText } from './web-worker'
 
 describe('isPublicAddress', () => {
   it.each([
@@ -119,6 +122,18 @@ describe('fetchPage SSRF guard', () => {
   })
 })
 
+describe('fetchPage downgrade', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('refuses a redirect from https to http, without connecting to the http target', async () => {
+    // The mock server speaks plain http only: the https hop is sent to it through the http module (the URL keeps https).
+    vi.spyOn(https, 'request').mockImplementation(((u: URL, o: object) => http.request(String(u).replace(/^https:/, 'http:'), o)) as never)
+    handler = redirect(`http://public.test:${port}/end`)
+    await blocked(fetchPage(`https://public.test:${port}/start`, opts))
+    expect(seen.length).toBe(1) // the https hop only
+  })
+})
+
 describe('fetchPage limits', () => {
   it('refuses bodies over the cap, declared or not, and gzip bombs after decompression', async () => {
     const big = Buffer.alloc(PAGE_MAX_BYTES + 1, 'a')
@@ -160,14 +175,46 @@ describe('fetchPage limits', () => {
   })
 })
 
-describe('readable', () => {
+/** Runs `runReadable` on an eval worker and returns the rejection, or null if it resolved. */
+async function readableFailure(code: string, timeoutMs = 5000) {
+  try {
+    await runReadable(new Worker(code, { eval: true }), timeoutMs)
+    return null
+  } catch (e) {
+    return e
+  }
+}
+
+describe('runReadable', () => {
+  it('resolves with the title and text the worker posts', async () => {
+    const code = `require('node:worker_threads').parentPort.postMessage({ title: 'T', text: 'ciao' })`
+    expect(await runReadable(new Worker(code, { eval: true }), 5000)).toEqual({ title: 'T', text: 'ciao' })
+  })
+
+  it('gives up on a reader that never answers as heavy, and terminates it', async () => {
+    const worker = new Worker('while (true) {}', { eval: true })
+    const terminate = vi.spyOn(worker, 'terminate')
+    const e = await runReadable(worker, 200).catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(WebError)
+    expect((e as WebError).code).toBe('heavy')
+    expect(terminate).toHaveBeenCalled()
+  })
+
+  it('reports a reader that crashes as heavy', async () => {
+    const e = await readableFailure("throw new Error('boom')")
+    expect(e).toBeInstanceOf(WebError)
+    expect((e as WebError).code).toBe('heavy')
+  })
+})
+
+describe('readableText', () => {
   it('keeps the article text and drops navigation and scripts', async () => {
     const paragraphs = Array.from({ length: 6 }, (_, i) => `<p>Il paragrafo numero ${i + 1} dell'articolo parla di api e di impollinazione, con abbastanza testo da sembrare un articolo vero.</p>`)
     const html = `<html><head><title>Le api</title><script>alert(1)</script></head><body>
       <nav><a href="/">Home</a> <a href="/menu">Menu del sito</a></nav>
       <article><h1>Le api</h1>${paragraphs.join('')}</article>
       <footer>Cookie policy</footer></body></html>`
-    const { title, text } = await readable({ url: 'https://x.example/api', type: 'text/html', body: html })
+    const { title, text } = await readableText({ url: 'https://x.example/api', type: 'text/html', body: html })
     expect(title).toBe('Le api')
     expect(text).toContain('Il paragrafo numero 1')
     expect(text).toContain('Il paragrafo numero 6')
@@ -176,7 +223,7 @@ describe('readable', () => {
   })
 
   it('falls back to the body text when there is no article, and reads plain text as it is', async () => {
-    expect((await readable({ url: 'https://x.example/', type: 'text/html', body: '<p>breve</p>' })).text).toBe('breve')
-    expect(await readable({ url: 'https://x.example/', type: 'text/plain', body: 'solo testo\n\n\n\nqui' })).toEqual({ title: '', text: 'solo testo\n\nqui' })
+    expect((await readableText({ url: 'https://x.example/', type: 'text/html', body: '<p>breve</p>' })).text).toBe('breve')
+    expect(await readableText({ url: 'https://x.example/', type: 'text/plain', body: 'solo testo\n\n\n\nqui' })).toEqual({ title: '', text: 'solo testo\n\nqui' })
   })
 })

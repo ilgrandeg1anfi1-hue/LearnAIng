@@ -6,18 +6,21 @@ import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
+import type { Worker } from 'node:worker_threads'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { htmlToText, normalize } from './docs'
 import { isPublicAddress } from './security'
+import createReadableWorker from './web-worker?nodeWorker'
 
 export const PAGE_MAX_BYTES = 3 * 1024 * 1024 // decompressed
 export const PAGE_TIMEOUT_MS = 15_000
+export const READABLE_TIMEOUT_MS = 15_000
 const MAX_REDIRECTS = 5
 const TYPES = ['text/html', 'application/xhtml+xml', 'text/plain']
 // A browser-like name: many sites refuse requests without one.
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) LearnAIng'
 
-export type WebErrorCode = 'url' | 'blocked' | 'status' | 'type' | 'tooBig' | 'redirects' | 'network'
+// 'heavy': the page could not be read in time, or its reader crashed or ran out of memory.
+export type WebErrorCode = 'url' | 'blocked' | 'status' | 'type' | 'tooBig' | 'redirects' | 'network' | 'heavy'
 export class WebError extends Error {
   constructor(
     readonly code: WebErrorCode,
@@ -117,7 +120,9 @@ export async function fetchPage(url: string, { signal, allowed = isPublicAddress
     const location = res.headers.location
     if (status >= 300 && status < 400 && location) {
       res.destroy()
-      current = new URL(location, u).href
+      const next = new URL(location, u)
+      if (u.protocol === 'https:' && next.protocol === 'http:') throw new WebError('blocked', 'downgrade') // no https to http
+      current = next.href
       continue
     }
     if (status < 200 || status >= 300) {
@@ -134,18 +139,27 @@ export async function fetchPage(url: string, { signal, allowed = isPublicAddress
   throw new WebError('redirects')
 }
 
-/** Main text of a fetched page (Readability, else the whole body), with its title. linkedom runs no scripts and fetches nothing. */
+/** Main text of a fetched page, read in a worker thread: Readability on hostile markup can run for minutes. */
 export async function readable(page: Fetched): Promise<{ title: string; text: string }> {
-  if (page.type.toLowerCase().startsWith('text/plain')) return { title: '', text: normalize(page.body) }
-  const { parseHTML } = await import('linkedom')
-  const { Readability } = await import('@mozilla/readability')
-  const { document } = parseHTML(page.body)
-  const title = document.title ?? ''
-  let article: { title?: string | null; content?: string | null } | null = null
-  try {
-    article = new Readability(document as unknown as Document).parse()
-  } catch {
-    // Readability gives up on odd markup: the whole body text below still works.
-  }
-  return { title: article?.title || title, text: normalize(await htmlToText(article?.content || page.body)) }
+  return runReadable(createReadableWorker({ workerData: { page }, resourceLimits: { maxOldGenerationSizeMb: 1536 } }), READABLE_TIMEOUT_MS)
+}
+
+/** Settles with the worker's first message. A timeout, a crash or an out-of-memory exit is 'heavy': the page is not read. */
+export function runReadable(worker: Worker, timeoutMs: number): Promise<{ title: string; text: string }> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const settle = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      void worker.terminate() // the reader may leave timers or handles open after its result
+      fn()
+    }
+    const fail = () => settle(() => reject(new WebError('heavy')))
+    const timer = setTimeout(fail, timeoutMs)
+    worker.on('message', (page: { title: string; text: string }) => settle(() => resolve(page)))
+    // The error listener stays attached after settling: an 'error' with no listener would crash the main process.
+    worker.on('error', fail)
+    worker.on('exit', fail)
+  })
 }
