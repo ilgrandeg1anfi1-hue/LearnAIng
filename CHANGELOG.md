@@ -2,6 +2,15 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
+## [0.3.1] - 2026-11-21
+### Aggiunto
+- Domande di seguito ("e il secondo?") e sinonimi: prima di cercare, il modello riscrive la domanda in parole chiave usando la conversazione; la ricerca letterale e quella riscritta vengono fuse. Se la riscrittura fallisce si usa anche la domanda precedente. Solo nelle chat con documenti, una chiamata breve in più (ADR 010).
+- Ricerca nei testi cinesi, giapponesi e coreani (coppie di caratteri). Migrazione 5: l'indice esistente viene ricostruito all'avvio.
+
+### Corretto
+- Testo dei PDF con font CJK non incorporati (prima segnalati come scansioni): pdf.js riceve le sue CMap, ora incluse nel pacchetto (+1,5 MB).
+- L'analisi dei file non blocca più l'app: gira in un worker thread con limite di memoria e di tempo. Un file troppo pesante riceve un messaggio chiaro.
+
 ## [0.3.0-fase3] - 2026-11-21
 ### Aggiunto
 - Documenti nella chat: pulsante "Allega documenti" (PDF, DOCX, TXT, MD, HTML, più file insieme). Senza una chat aperta ne crea una con il nome del primo file. I documenti allegati compaiono sopra il campo del messaggio e si possono rimuovere.

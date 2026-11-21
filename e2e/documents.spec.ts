@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import it from '../src/shared/locales/it.json'
 import { translate } from '../src/shared/i18n'
-import { docx, pdf } from '../src/main/test-fixtures'
+import { cjkPdf, docx, pdf } from '../src/main/test-fixtures'
 import { addMockProvider, startMockProvider } from './mock-provider'
 
 const pageErrors: Error[] = []
@@ -47,7 +47,8 @@ test('documents are indexed per chat and answers cite the right passage', async 
     write('vulcano.docx', docx(['Il vulcano Merlotti ha eruttato l’ultima volta nel 1987.'])),
     write('scansione.pdf', pdf(['', ''])),
     write('rotto.pdf', '%PDF-1.4 not really'),
-    write('note.md', '# Note\n\nIl rifugio Ghirardi è a 2.300 metri.')
+    write('note.md', '# Note\n\nIl rifugio Ghirardi è a 2.300 metri.'),
+    write('ja.pdf', cjkPdf('日本語', 'ja')) // text only through pdf.js cmaps, which the package must include
   ]
 
   let { app, win } = await launch(dir)
@@ -59,7 +60,7 @@ test('documents are indexed per chat and answers cite the right passage', async 
   const docsOf = (win: Page) => win.getByRole('list', { name: it['docs.list'] })
   const panelOf = (win: Page) => win.getByRole('complementary', { name: it['evidence.label'] })
   let docs = docsOf(win)
-  await expect(docs.getByRole('listitem')).toHaveText([/serra\.pdf\s*2 pag\./, /vulcano\.docx/, /note\.md/])
+  await expect(docs.getByRole('listitem')).toHaveText([/serra\.pdf\s*2 pag\./, /vulcano\.docx/, /note\.md/, /ja\.pdf\s*1 pag\./])
   const alert = win.getByRole('alert')
   await expect(alert).toContainText(translate('it', 'docs.failed', { name: 'scansione.pdf', reason: it['docs.scanned'] }))
   await expect(alert).toContainText(translate('it', 'docs.failed', { name: 'rotto.pdf', reason: it['docs.corrupt'] }))
@@ -92,6 +93,10 @@ test('documents are indexed per chat and answers cite the right passage', async 
   expect(rewrites).toHaveLength(1)
   expect(rewrites[0].user).toContain('<conversation>')
 
+  // CJK text has no spaces between words: it is still found, by character pairs.
+  await ask(win, '日本語について')
+  expect(mock.requests.at(-1)?.system).toMatch(/<excerpt n="1" document="ja\.pdf" page="1">\n日本語/)
+
   await ask(win, 'Quando ha eruttato il Merlotti?')
   await win.locator('article.assistant').last().getByRole('button', { name: translate('it', 'cite.open', { n: '1' }) }).click()
   await expect(panel.locator('blockquote')).toContainText('nel 1987')
@@ -105,7 +110,7 @@ test('documents are indexed per chat and answers cite the right passage', async 
   panel = panelOf(win)
   await win.getByRole('navigation', { name: it['chat.history'] }).getByRole('button', { name: 'serra.pdf' }).click()
   await docs.getByRole('button', { name: translate('it', 'docs.remove', { name: 'vulcano.docx' }) }).click()
-  await expect(docs.getByRole('listitem')).toHaveCount(2)
+  await expect(docs.getByRole('listitem')).toHaveCount(3)
   await win.locator('article.assistant').last().getByRole('button', { name: translate('it', 'cite.open', { n: '1' }) }).click()
   await expect(panel.locator('blockquote')).toContainText('nel 1987')
 

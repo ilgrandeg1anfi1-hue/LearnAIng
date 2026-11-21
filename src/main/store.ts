@@ -1,6 +1,6 @@
 // SQLite storage (main process only). The renderer reaches it exclusively through the IPC handlers in index.ts.
 import { DatabaseSync } from 'node:sqlite'
-import type { Excerpt, Part } from './docs'
+import { indexText, type Excerpt, type Part } from './docs'
 import type { Discovered, Kind } from './providers'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
@@ -107,7 +107,20 @@ export const migrations = [
      page INTEGER,
      text TEXT NOT NULL,
      PRIMARY KEY (message_id, n)
-   );`
+   );`,
+  // 5: CJK search. The index stores indexText(text) (one token per CJK character), so it can no longer be an external-content
+  // index over chunks.text: it becomes contentless, filled and emptied by the triggers.
+  `DROP TRIGGER chunks_ai;
+   DROP TRIGGER chunks_ad;
+   DROP TABLE chunks_fts;
+   CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+   CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+     INSERT INTO chunks_fts (rowid, text) VALUES (new.id, index_text(new.text));
+   END;
+   CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+     DELETE FROM chunks_fts WHERE rowid = old.id;
+   END;
+   INSERT INTO chunks_fts (rowid, text) SELECT id, index_text(text) FROM chunks;`
 ]
 
 /**
@@ -135,6 +148,8 @@ function transaction<T>(db: DatabaseSync, fn: () => T): T {
 
 /** Applies pending migrations, each in its own transaction together with the version bump. */
 export function migrate(db: DatabaseSync, steps: string[] = migrations): void {
+  // Used by the chunks triggers on every insert, so every connection that migrates (the app's, the tests') registers it.
+  db.function('index_text', { deterministic: true }, (text) => indexText(String(text)))
   // The version is read inside the write lock: a second instance starting at the same time skips what the first applied.
   let pending = true
   while (pending) {

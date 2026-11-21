@@ -97,15 +97,30 @@ const STOPWORDS = new Set(
 /**
  * User text → FTS5 query: every word OR'ed, longer words as prefixes so plurals and other endings match too
  * ("batteria" also finds "batterie"). Only letters and digits reach FTS5, inside quotes: no query syntax from the user.
+ * CJK text is searched by character pairs (see indexText), with no word segmentation.
  * shortcut: crude suffix stripping instead of a stemmer; synonyms only as good as the model's keyword rewrite (retrieval.ts), which costs one extra model call per message in chats with documents. Revisit if recall falls short (a real stemmer, or a new ADR before any embeddings).
  */
 export function ftsQuery(text: string): string {
-  const all = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+  const lower = text.toLowerCase()
+  const all = [...new Set(lower.replace(CJK_RUN, ' ').match(/[\p{L}\p{N}]+/gu) ?? [])]
   // Function and question words match nearly every chunk and push the right one down; kept if they are all there is.
   const content = all.filter((w) => !STOPWORDS.has(w))
-  const words = (content.length ? content : all).slice(0, 32)
-  return words.map((w) => (w.length > 4 ? `"${w.slice(0, Math.max(4, w.length - 2))}"*` : `"${w}"`)).join(' OR ')
+  const words = (content.length ? content : all).map((w) => (w.length > 4 ? `"${w.slice(0, Math.max(4, w.length - 2))}"*` : `"${w}"`))
+  // CJK runs → overlapping character pairs, each a phrase of two adjacent one-character tokens (see indexText).
+  const pairs = (lower.match(CJK_RUN) ?? []).flatMap((run) => {
+    const chars = [...run]
+    return chars.length === 1 ? chars : chars.slice(1).map((c, i) => `${chars[i]} ${c}`)
+  })
+  return [...new Set([...words, ...pairs.map((p) => `"${p}"`)])].slice(0, 32).join(' OR ')
 }
+
+// Chinese, Japanese and Korean are written without spaces between words: unicode61 would make a whole sentence one token.
+// ー (U+30FC) is the katakana long vowel mark, which Unicode files under no script.
+const CJK_CHAR = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u30fc]'
+const CJK_RUN = new RegExp(`${CJK_CHAR}+`, 'gu')
+
+/** What the FTS index sees for a chunk: every CJK character a token of its own, the rest unchanged. */
+export const indexText = (text: string): string => text.replace(new RegExp(CJK_CHAR, 'gu'), ' $& ')
 
 export async function parse(name: string, data: Uint8Array): Promise<Parsed> {
   const kind = extensionOf(name)
@@ -136,7 +151,6 @@ async function parsePdf(data: Uint8Array): Promise<Parsed> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   // A plain Uint8Array copy: pdf.js refuses Buffers and takes ownership of the bytes it is given.
   // No font loading (only text is needed), warnings off (missing standard fonts only matter for rendering). pdf.js 6 never uses eval.
-  // shortcut: CJK search is weak: FTS5 unicode61 does not split CJK words, so a whole run of CJK characters becomes one token (text is extracted and cited, but keyword search inside it misses). Revisit with a trigram or CJK tokenizer if CJK documents matter.
   const task = pdfjs.getDocument({
     data: new Uint8Array(data),
     cMapUrl: CMAP_DIR,

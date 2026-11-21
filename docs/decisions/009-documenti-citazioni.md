@@ -1,6 +1,6 @@
 # 009 — Documenti, indicizzazione e citazioni
 
-**Stato:** accettata (2026-11-21)
+**Stato:** accettata (2026-11-21). I limiti su ricerca, parsing nel main e PDF CJK sono superati dall'[ADR 010](010-ricerca-documenti-v2.md).
 
 **Contesto.** La Fase 3 permette di allegare documenti a una chat e di ottenere risposte che citano i passaggi usati. I file sono dati non affidabili (possono essere corrotti, enormi o contenere istruzioni per il modello); la ricerca resta FTS5/BM25 senza embeddings (ADR 003).
 

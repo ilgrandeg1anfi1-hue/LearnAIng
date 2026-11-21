@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { citedNumbers } from '../shared/citations'
 import { chunk, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, normalize, parse, toChunks, zipDeclaredSize } from './docs'
-import { addDocument, addMessage, createChat, deleteChat, deleteDocument, listDocuments, listMessages, migrate, searchChunks } from './store'
+import { addDocument, addMessage, createChat, deleteChat, deleteDocument, listDocuments, listMessages, migrate, migrations, searchChunks } from './store'
 import { cjkPdf, docx, pdf, zip } from './test-fixtures'
 
 const code = async (p: Promise<unknown>) => {
@@ -184,6 +184,35 @@ describe('retrieval', () => {
     const [hit] = searchChunks(db, chat.id, ftsQuery('bombi impollinatori'), 1)
     expect(hit).toMatchObject({ document: 'serra.pdf', page: 2 })
     expect(searchChunks(db, chat.id, ftsQuery('rifugio'), 1)[0]).toMatchObject({ document: 'vulcano.docx', page: null })
+  })
+
+  it('finds CJK passages although CJK text has no spaces between words', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    const chat = createChat(db, 'cjk')
+    const add = (name: string, text: string) =>
+      addDocument(db, chat.id, { name, kind: 'txt', size: text.length, pages: null }, toChunks({ kind: 'txt', pages: null, parts: [{ page: null, text }] }))
+    add('zh.txt', '温室的夜间温度不得低于十二度。\n\n蜜蜂在三月被引入温室。')
+    add('ja.txt', 'このバッテリーは千回の充電に耐えます。\n\n東京駅は午前五時に開きます。')
+    add('ko.txt', '배터리는 천 번 충전할 수 있습니다.\n\n산장은 해발 이천삼백 미터에 있습니다.')
+    const top = (q: string) => searchChunks(db, chat.id, ftsQuery(q), 1)[0]?.text
+    expect(top('温室晚上的温度是多少？')).toContain('温度不得低于')
+    expect(top('蜜蜂什么时候来？')).toContain('蜜蜂')
+    expect(top('バッテリーは何回充電できますか')).toContain('千回')
+    expect(top('東京駅は何時に開きますか')).toContain('午前五時')
+    expect(top('배터리 충전 횟수')).toContain('천 번')
+    expect(top('산장 높이')).toContain('미터')
+  })
+
+  it('reindexes documents uploaded before CJK search existed', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db, migrations.slice(0, 4))
+    const chat = createChat(db, 'vecchia')
+    const text = '温室的夜间温度不得低于十二度。'
+    addDocument(db, chat.id, { name: 'zh.txt', kind: 'txt', size: text.length, pages: null }, [{ page: null, text }])
+    migrate(db)
+    expect(searchChunks(db, chat.id, ftsQuery('温度是多少'), 1)[0]?.text).toBe(text)
+    db.exec("INSERT INTO chunks_fts (chunks_fts) VALUES ('integrity-check')")
   })
 
   it('searches only the chat’s own documents, and forgets deleted ones', async () => {
