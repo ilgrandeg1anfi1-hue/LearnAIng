@@ -6,6 +6,8 @@ playwright-report/
 .env
 .env.*
 *.log
+# local Claude Code settings, personal to this machine
+.claude/settings.local.json
 # user data must never be committed
 *.sqlite
 *.sqlite-*

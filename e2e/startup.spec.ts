@@ -13,7 +13,10 @@ test('a portable data folder that cannot be created is reported, not a crash', a
   mkdirSync(exeDir, { recursive: true })
   // A file where the folder should go fails like a read-only location (Program Files, read-only share).
   writeFileSync(join(exeDir, 'LearnAIng-data'), '')
-  const child = spawn(electronPath, ['.', '--lang=en-US'], { env: { ...process.env, PORTABLE_EXECUTABLE_DIR: exeDir } })
+  // The portable launcher announces its exe too; the app trusts the folder only when that exe is in it.
+  const exe = join(exeDir, 'LearnAIng.exe')
+  writeFileSync(exe, '')
+  const child = spawn(electronPath, ['.', '--lang=en-US'], { env: { ...process.env, PORTABLE_EXECUTABLE_DIR: exeDir, PORTABLE_EXECUTABLE_FILE: exe } })
   let output = ''
   child.stdout.on('data', (d) => (output += d))
   child.stderr.on('data', (d) => (output += d))
@@ -21,7 +24,7 @@ test('a portable data folder that cannot be created is reported, not a crash', a
     await expect.poll(() => output, { timeout: 20_000 }).toContain(en['db.openError'].split('{')[0])
     expect(output).toContain('EEXIST')
     expect(output).not.toMatch(/threw an error|Uncaught Exception/)
-    expect(readdirSync(exeDir)).toEqual(['LearnAIng-data'])
+    expect(readdirSync(exeDir).sort()).toEqual(['LearnAIng-data', 'LearnAIng.exe'])
   } finally {
     child.kill()
   }

@@ -1,5 +1,6 @@
 // Pure checks used at the main-process trust boundary (no electron import so Vitest can run them).
 import { BlockList, isIP } from 'node:net'
+import { dirname, resolve } from 'node:path'
 import { kinds, type Kind } from './providers'
 import { searchKinds, type SearchKind } from './search'
 
@@ -130,6 +131,25 @@ export function isExternalUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Data folder of the portable exe that started this app, or undefined. The launcher sets both variables; the exe must sit in
+ * the announced folder and exist, so a stray PORTABLE_EXECUTABLE_DIR cannot move the data of an installed app.
+ */
+export function portableLauncherDir(dir: string | undefined, file: string | undefined, exists: (path: string) => boolean): string | undefined {
+  if (!dir || !file) return undefined
+  const folder = resolve(dir)
+  const exe = resolve(file)
+  // Windows paths are case-insensitive, and the app ships for Windows only.
+  if (dirname(exe).toLowerCase() !== folder.toLowerCase() || !exists(exe)) return undefined
+  return folder
+}
+
+/** DevTools and reload keys, blocked in the packaged app. Copy and paste (Ctrl+C/V) stay free. */
+export function isDevToolsOrReloadKey(key: string, control: boolean, shift: boolean): boolean {
+  const k = key.toLowerCase()
+  return k === 'f12' || k === 'f5' || (control && (k === 'r' || (shift && ['i', 'j', 'c'].includes(k))))
 }
 
 /** Shortest key fragment that gets masked: shorter runs match ordinary text too often. */
