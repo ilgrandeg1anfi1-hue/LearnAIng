@@ -8,17 +8,48 @@ const pdfString = (s: string) => `(${s.replace(/[\\()]/g, '\\$&')})`
  * An empty page has no text at all, like a scan.
  */
 export function pdf(pages: string[]): Buffer {
+  const contents = pages.map((page) =>
+    page
+      ? `BT /F1 11 Tf 14 TL 50 780 Td ${page
+          .split('\n')
+          .map((l) => `${pdfString(l)} Tj T*`)
+          .join(' ')} ET`
+      : '0.5 g 50 400 300 300 re f' // a grey box: something to look at, no text
+  )
+  return assemble(contents, ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'])
+}
+
+// Non-embedded CJK fonts that name a predefined CMap: pdf.js can only read them with the CMap files (cmaps/).
+const CJK = {
+  ja: { encoding: 'UniJIS-UCS2-H', font: 'KozMinPro-Regular', ordering: 'Japan1', supplement: 6 },
+  zh: { encoding: 'UniGB-UCS2-H', font: 'STSong-Light', ordering: 'GB1', supplement: 5 },
+  ko: { encoding: 'UniKS-UCS2-H', font: 'HYSMyeongJo-Medium', ordering: 'Korea1', supplement: 2 }
+} as const
+
+/** One page of CJK text (UCS-2 hex strings) in a non-embedded Type0 font: `ja`, `zh` or `ko`. */
+export function cjkPdf(text: string, lang: keyof typeof CJK): Buffer {
+  const { encoding, font, ordering, supplement } = CJK[lang]
+  const hex = [...text].map((c) => c.codePointAt(0)!.toString(16).padStart(4, '0')).join('')
+  const content = `BT /F1 11 Tf 14 TL 50 780 Td <${hex}> Tj ET`
+  return assemble(
+    [content],
+    [
+      // Object 3, the font the page uses; its descendant CIDFont sits inline, its descriptor (object 4) has no FontFile.
+      `<< /Type /Font /Subtype /Type0 /BaseFont /${font} /Encoding /${encoding} /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /${font} /CIDSystemInfo << /Registry (Adobe) /Ordering (${ordering}) /Supplement ${supplement} >> /FontDescriptor 4 0 R >>] >>`,
+      `<< /Type /FontDescriptor /FontName /${font} /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>`
+    ]
+  )
+}
+
+/** Writes the objects: catalog, pages tree, the font objects (from object 3, the first is /F1), then one page per content stream. */
+function assemble(contents: string[], fonts: string[]): Buffer {
   const objects: string[] = []
   const add = (body: string) => objects.push(body) // object number = index + 1
   add('<< /Type /Catalog /Pages 2 0 R >>')
   add('') // pages tree, filled in once the kids are known
-  add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
+  fonts.forEach(add)
   const kids: number[] = []
-  for (const page of pages) {
-    const lines = page.split('\n')
-    const content = page
-      ? `BT /F1 11 Tf 14 TL 50 780 Td ${lines.map((l) => `${pdfString(l)} Tj T*`).join(' ')} ET`
-      : '0.5 g 50 400 300 300 re f' // a grey box: something to look at, no text
+  for (const content of contents) {
     add(`<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`)
     add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${objects.length} 0 R >>`)
     kids.push(objects.length)

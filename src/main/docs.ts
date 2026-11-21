@@ -1,6 +1,7 @@
 // Uploaded documents → plain text → chunks for FTS5. No electron import: Vitest runs it.
 // File contents are untrusted: every failure becomes a DocError the UI can explain, never a crash.
-import { extname } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, extname } from 'node:path'
 
 export const DOC_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'html', 'htm'] as const
 export const MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -127,12 +128,23 @@ export async function parse(name: string, data: Uint8Array): Promise<Parsed> {
   return parsed
 }
 
+// pdf.js reads CMaps with fs in Node: a plain path ending in "/" (required), not a file URL.
+// Resolved once from the package location, so it also works inside app.asar (Electron's fs reads asar paths).
+const CMAP_DIR = `${dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))}/cmaps/`
+
 async function parsePdf(data: Uint8Array): Promise<Parsed> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   // A plain Uint8Array copy: pdf.js refuses Buffers and takes ownership of the bytes it is given.
   // No font loading (only text is needed), warnings off (missing standard fonts only matter for rendering). pdf.js 6 never uses eval.
-  // shortcut: no cMapUrl (cmaps are not packaged), so PDFs with CJK fonts that rely on predefined CMaps yield no text; package pdfjs-dist/cmaps and pass it if users need them.
-  const task = pdfjs.getDocument({ data: new Uint8Array(data), disableFontFace: true, stopAtErrors: false, verbosity: 0 })
+  // shortcut: CJK search is weak: FTS5 unicode61 does not split CJK words, so a whole run of CJK characters becomes one token (text is extracted and cited, but keyword search inside it misses). Revisit with a trigram or CJK tokenizer if CJK documents matter.
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(data),
+    cMapUrl: CMAP_DIR,
+    cMapPacked: true,
+    disableFontFace: true,
+    stopAtErrors: false,
+    verbosity: 0
+  })
   try {
     const doc = await task.promise
     const parts: Part[] = []

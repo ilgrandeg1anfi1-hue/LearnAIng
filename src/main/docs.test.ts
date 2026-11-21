@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { citedNumbers } from '../shared/citations'
 import { chunk, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, normalize, parse, toChunks, zipDeclaredSize } from './docs'
 import { addDocument, addMessage, createChat, deleteChat, deleteDocument, listDocuments, listMessages, migrate, searchChunks } from './store'
-import { docx, pdf, zip } from './test-fixtures'
+import { cjkPdf, docx, pdf, zip } from './test-fixtures'
 
 const code = async (p: Promise<unknown>) => {
   try {
@@ -26,6 +26,12 @@ describe('parse', () => {
         { page: 3, text: 'Terza pagina' }
       ]
     })
+  })
+
+  it('reads PDF text in CJK fonts that use predefined CMaps', async () => {
+    expect((await parse('ja.pdf', cjkPdf('日本語', 'ja'))).parts[0].text).toBe('日本語')
+    expect((await parse('zh.pdf', cjkPdf('中文', 'zh'))).parts[0].text).toBe('中文')
+    expect((await parse('ko.pdf', cjkPdf('한국어', 'ko'))).parts[0].text).toBe('한국어')
   })
 
   it('reads DOCX, TXT, MD and HTML', async () => {
