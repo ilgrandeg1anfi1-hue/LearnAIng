@@ -1,13 +1,15 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  addDocument,
   addMessage,
   createChat,
   createProvider,
   deleteChat,
+  deleteDocument,
   deleteProvider,
   getChat,
   getProviderKey,
@@ -22,6 +24,7 @@ import {
   migrations,
   openDb,
   renameChat,
+  searchChunks,
   setChatModel,
   setProviderKey,
   setSearchEngine,
@@ -115,6 +118,76 @@ describe('openDb', () => {
     const db = openDb(file)
     expect(db.prepare('PRAGMA busy_timeout').get()?.timeout).toBe(5000)
     db.close()
+  })
+})
+
+describe('secure deletion', () => {
+  let dir: string
+  beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'learnaing-'))))
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+  // What someone reading the data folder finds: the whole file, free pages included. Markers are one token each (FTS5 splits on punctuation).
+  const onDisk = (file: string, text: string) => readFileSync(file).includes(text)
+
+  it('deleted chats leave no trace in the file', () => {
+    const file = join(dir, 'chat.db')
+    const db = openDb(file)
+    const chat = createChat(db, 'c')
+    addMessage(db, chat.id, 'user', 'chatmarkerq7x1')
+    db.close()
+    expect(onDisk(file, 'chatmarkerq7x1')).toBe(true)
+
+    const reopened = openDb(file)
+    deleteChat(reopened, chat.id)
+    reopened.close()
+    expect(onDisk(file, 'chatmarkerq7x1')).toBe(false)
+  })
+
+  it('deleted documents leave no text in the file, nor in the search index', () => {
+    const file = join(dir, 'doc.db')
+    const db = openDb(file)
+    const chat = createChat(db, 'c')
+    const doc = addDocument(db, chat.id, { name: 'n', kind: 'txt', size: 1, pages: null }, [{ page: null, text: 'docmarkerw3k9' }])
+    db.close()
+    expect(onDisk(file, 'docmarkerw3k9')).toBe(true)
+
+    const reopened = openDb(file)
+    expect(searchChunks(reopened, chat.id, 'docmarkerw3k9', 5)).toHaveLength(1)
+    deleteDocument(reopened, doc.id)
+    expect(searchChunks(reopened, chat.id, 'docmarkerw3k9', 5)).toEqual([])
+    reopened.close()
+    expect(onDisk(file, 'docmarkerw3k9')).toBe(false)
+  })
+
+  it('deleted API keys leave no trace in the file', () => {
+    const file = join(dir, 'key.db')
+    const db = openDb(file)
+    const p = createProvider(db, { name: 'p', kind: 'anthropic', base_url: 'https://api.example.com/v1' })
+    setProviderKey(db, p.id, new TextEncoder().encode('keymarkerz2x8'))
+    db.close()
+    expect(onDisk(file, 'keymarkerz2x8')).toBe(true)
+
+    const reopened = openDb(file)
+    deleteProvider(reopened, p.id)
+    reopened.close()
+    expect(onDisk(file, 'keymarkerz2x8')).toBe(false)
+  })
+
+  it('vacuums an existing database once on upgrade, wiping what older deletions left in free pages', () => {
+    const file = join(dir, 'old.db')
+    // The database as version 6 left it: a deleted row stays readable in its free page.
+    const old = new DatabaseSync(file)
+    migrate(old, migrations.slice(0, 6))
+    old.exec('PRAGMA foreign_keys = ON')
+    const chat = createChat(old, 'c')
+    addMessage(old, chat.id, 'user', 'oldmarkerp5m2')
+    old.prepare('DELETE FROM chats WHERE id = ?').run(chat.id)
+    old.close()
+    expect(onDisk(file, 'oldmarkerp5m2')).toBe(true)
+
+    const upgraded = openDb(file)
+    expect(version(upgraded)).toBe(migrations.length)
+    upgraded.close()
+    expect(onDisk(file, 'oldmarkerp5m2')).toBe(false)
   })
 })
 
