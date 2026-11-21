@@ -11,7 +11,7 @@ export const MAX_TEXT_CHARS = 2_000_000
 const MAX_DOCX_UNZIPPED = 100 * 1024 * 1024
 export const CHUNK_CHARS = 1_000
 
-export type DocErrorCode = 'type' | 'tooBig' | 'tooLong' | 'empty' | 'scanned' | 'encrypted' | 'corrupt'
+export type DocErrorCode = 'type' | 'tooBig' | 'tooLong' | 'empty' | 'scanned' | 'encrypted' | 'corrupt' | 'heavy'
 export class DocError extends Error {
   constructor(readonly code: DocErrorCode) {
     super(code)
@@ -167,7 +167,7 @@ async function parsePdf(data: Uint8Array): Promise<Parsed> {
 
 /**
  * Sum of the uncompressed sizes the ZIP central directory declares.
- * shortcut: trusts the declared sizes; a ZIP lying about them can still make mammoth inflate too much. Parse in a utilityProcess with a memory cap if that matters.
+ * shortcut: trusts the declared sizes for this early check; a ZIP lying about them is only stopped by the parse worker's timeout and heap cap (Buffers sit outside the heap, so the cap does not bound them). Check real inflated sizes if that hurts.
  */
 export function zipDeclaredSize(data: Uint8Array): number {
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
