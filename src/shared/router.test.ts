@@ -52,6 +52,11 @@ describe('route', () => {
     expect(route([failed], 'chat')).toBeUndefined()
   })
 
+  it('ranks a known free cloud model above one with unknown price', () => {
+    const free = model('free', { cost_in: 0, cost_out: 0 })
+    expect(route([unknownCloud, free], 'chat')?.name).toBe('free')
+  })
+
   it('does not reorder the caller array', () => {
     const list = [local, bigCloud]
     route(list, 'chat')

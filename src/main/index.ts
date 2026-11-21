@@ -56,6 +56,9 @@ const CHECK_TIMEOUT_S = 30
 // A local server loads the model from disk on first use: measured 46 s for a 0.5B model with Ollama.
 // shortcut: one value for every loopback endpoint (local gateways to cloud models included), raise it if big local models time out.
 const LOCAL_CHECK_TIMEOUT_S = 120
+// Overall limit for one answer, all attempts included. Same value for every endpoint, local ones too.
+// shortcut: one value for chat streams too, raise it if long local generations are cut off.
+const CHAT_TIMEOUT_S = 600
 // Room for reasoning models to think before their first word; the check stops at that word anyway.
 const CHECK_MAX_TOKENS = 1_024
 
@@ -148,9 +151,11 @@ async function confirmOpenExternal(url: string): Promise<void> {
 // Applies to every webContents, including any created later.
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-navigate', (e) => e.preventDefault())
+  // will-navigate covers only the main frame: subframes need their own check.
+  contents.on('will-frame-navigate', (e) => e.preventDefault())
   contents.on('will-attach-webview', (e) => e.preventDefault())
   contents.setWindowOpenHandler(({ url }) => {
-    void confirmOpenExternal(url)
+    confirmOpenExternal(url).catch((e) => console.error(e))
     return { action: 'deny' }
   })
 })
@@ -159,8 +164,13 @@ function createWindow(): void {
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
+    // Outer size (frame included): below about 400x360 of content the layout cannot fit (e2e/layout.spec.ts).
+    minWidth: 420,
+    minHeight: 430,
     // Matches the renderer's --bg: no white flash before the first paint in dark mode.
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
+    // Packaged builds take the icon embedded in the exe; unpacked runs would show Electron's default one.
+    icon: app.isPackaged ? undefined : join(__dirname, '../../build/icon.png'),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -169,12 +179,19 @@ function createWindow(): void {
       webSecurity: true
     }
   })
-  void win.loadURL(rendererUrl)
+  win.loadURL(rendererUrl).catch((e) => console.error(e))
 }
+
+// Quitting ends every reply in progress: nobody will read it and the provider would keep billing.
+app.on('before-quit', () => {
+  for (const controller of running.values()) controller.abort()
+})
 
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
+  // The app downloads nothing: a `download` link in model output must not save files behind the link confirmation.
+  session.defaultSession.on('will-download', (e) => e.preventDefault())
 
   const file = join(dataDir ?? app.getPath('userData'), 'learnaing.db')
   try {
@@ -199,7 +216,11 @@ app.whenReady().then(() => {
     (a) => a.length === 2 && isId(a[0]) && isText(a[1], TITLE_MAX),
     (id, title) => renameChat(db, id as number, title as string)
   )
-  handle('chats:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteChat(db, id as number))
+  handle('chats:delete', (a) => a.length === 1 && isId(a[0]), (id) => {
+    // A reply still streaming would keep spending tokens for a chat that no longer exists.
+    running.get(id as number)?.abort()
+    deleteChat(db, id as number)
+  })
   handle('messages:list', (a) => a.length === 1 && isId(a[0]), (chatId) => listMessages(db, chatId as number))
   handle(
     'chats:setModel',
@@ -224,7 +245,11 @@ app.whenReady().then(() => {
       if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
 
       const history = [...listMessages(db, id).map(({ role, content }) => ({ role, content })), { role: 'user' as const, content: content as string }]
+      // Stop (Interrompi, chat deleted) and the overall timeout both end the stream through one signal.
       const controller = new AbortController()
+      const timeout = AbortSignal.timeout(CHAT_TIMEOUT_S * 1000)
+      const signal = AbortSignal.any([controller.signal, timeout])
+      const wc = sender as WebContents
       running.set(id, controller)
       let reply = ''
       try {
@@ -232,19 +257,26 @@ app.whenReady().then(() => {
           let empty = false
           try {
             const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
-            for await (const delta of p.stream(history, { model: model.name, maxTokens: CHAT_MAX_TOKENS, signal: controller.signal })) {
+            for await (const delta of p.stream(history, { model: model.name, maxTokens: CHAT_MAX_TOKENS, signal })) {
               reply += delta
-              const wc = sender as WebContents
-              if (!wc.isDestroyed()) wc.send('messages:delta', id, delta)
+              // Window gone: nobody can read the rest, so stop paying for it.
+              if (wc.isDestroyed()) controller.abort()
+              else wc.send('messages:delta', id, delta)
             }
-            if (!reply && !controller.signal.aborted) {
+            if (!reply && !signal.aborted) {
               empty = true
               throw new Error(t('provider.empty'))
             }
             if (reply) setModelCheck(db, model.id, null)
             break
           } catch (e) {
-            if (controller.signal.aborted) break
+            if (signal.aborted) {
+              // Timeout with no text is an error; with text, the partial answer is kept like on Interrompi.
+              if (timeout.aborted && !controller.signal.aborted && !reply) {
+                throw new Error(t('models.checkTimeout', { seconds: String(CHAT_TIMEOUT_S) }), { cause: e })
+              }
+              break
+            }
             const error = explain(e)
             // Only failures of the model itself flag it; key, network and rate limits are the provider's state.
             if (empty || (e instanceof ProviderError && MODEL_FAILURES.includes(e.code))) setModelCheck(db, model.id, messageOf(error))
@@ -255,7 +287,8 @@ app.whenReady().then(() => {
       } finally {
         running.delete(id)
       }
-      if (!reply) return null
+      // Chat deleted while answering: nothing left to save it into.
+      if (!reply || !getChat(db, id)) return null
       return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply)]
     }
   )
@@ -278,11 +311,15 @@ app.whenReady().then(() => {
   )
   handle('providers:refresh', (a) => a.length === 1 && isId(a[0]), async (id) => {
     const p = provider(id as number)
+    let found
     try {
-      syncModels(db, p.id, await connect(await connection(p)).models())
+      found = await connect(await connection(p)).models()
     } catch (e) {
       throw explain(e)
     }
+    // An empty list would delete every model and unpin the chats using them: keep what we have.
+    if (!found.length) throw explain(new ProviderError('badResponse', 'no models listed'))
+    syncModels(db, p.id, found)
   })
   // Probes the default ports of known local servers; adds the ones that answer, with their models.
   handle('providers:discover', (a) => a.length === 0, async () => {
@@ -344,6 +381,9 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+}).catch((e) => {
+  console.error(e)
+  app.exit(1)
 })
 
 app.on('window-all-closed', () => {

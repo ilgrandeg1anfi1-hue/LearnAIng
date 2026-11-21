@@ -8,10 +8,10 @@
 | Navigazione verso pagine ostili | link nei contenuti | `will-navigate` bloccato, `window.open` negato, http(s) nel browser solo dopo conferma |
 | Furto delle API key | renderer, log, export | chiavi solo nel main, `safeStorage` (DPAPI) in una tabella separata, mai in IPC/log/export, mascherate negli errori |
 | Chiave inviata all'host sbagliato | endpoint modificato, redirect, http in chiaro | endpoint immutabile (si elimina e si ricrea il provider), `redirect: 'error'`, chiave salvabile solo per `https` o loopback |
-| Prompt injection | pagine e documenti letti | contenuti delimitati come dati, nessun tool con effetti, URL whitelistati, verifica citazioni verbatim |
-| Esfiltrazione / SSRF | URL inventati dal modello, redirect | fetch solo di URL da ricerca/utente, blocco IP privati/localhost anche dopo redirect, limiti di dimensione/timeout, niente cookie |
-| Mini-app malevole | codice generato dal modello | iframe `sandbox="allow-scripts"` senza `allow-same-origin`, CSP `connect-src 'none'`, `postMessage` a schema fisso |
-| Segreti nel repo | errori umani | `.gitignore`, gitleaks pre-commit e in CI (il secret scanning GitHub non è disponibile sul repo privato gratuito) |
+| Prompt injection | pagine e documenti letti | contenuti delimitati come dati, nessun tool con effetti, URL whitelistati, verifica citazioni verbatim (pianificato: da Fase 3, con documenti e ricerca) |
+| Esfiltrazione / SSRF | URL inventati dal modello, redirect | fetch solo di URL da ricerca/utente, blocco IP privati/localhost anche dopo redirect, limiti di dimensione/timeout, niente cookie (pianificato: arriva col fetch delle pagine) |
+| Mini-app malevole | codice generato dal modello | iframe `sandbox="allow-scripts"` senza `allow-same-origin`, CSP `connect-src 'none'`, `postMessage` a schema fisso (pianificato: Fase 7) |
+| Segreti nel repo | errori umani | `.gitignore`, gitleaks pre-commit e in CI, secret scanning e push protection di GitHub (repo pubblico) |
 | Dipendenze vulnerabili | supply chain | dipendenze minime, `npm audit` in CI, Electron aggiornato a ogni fase, action CI fissate per SHA |
 | Exe usato come runtime Node | malware che sfrutta un binario firmato | Electron fuses: RunAsNode / NODE_OPTIONS / `--inspect` disabilitati, integrità asar |
 

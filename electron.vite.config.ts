@@ -5,6 +5,8 @@ export default defineConfig({
   main: {},
   preload: {},
   renderer: {
+    // electron-vite leaves the renderer unminified: ~760 KB of JS to parse on every start instead of ~340 KB.
+    build: { minify: true },
     plugins: [
       react(),
       {

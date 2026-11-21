@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useState, type FormEvent } from 'react'
+import { Fragment, memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Model, ModelMeta, Provider } from '../../preload'
 import type { Key } from '../../shared/i18n'
 import { presets } from '../../shared/presets'
@@ -6,6 +6,8 @@ import { presets } from '../../shared/presets'
 type T = (key: Key, vars?: Record<string, string>) => string
 /** Runs a change, then reloads providers and models; errors go to the app's error bar. */
 type Run = (action: () => Promise<unknown>) => Promise<void>
+type Save = (m: Model, change: Partial<ModelMeta>) => Promise<void>
+type Check = (ids: number[]) => Promise<void>
 
 /** Checks run side by side, a few at a time: a gateway with hundreds of models must not get them all at once. */
 const CHECK_PARALLEL = 4
@@ -16,12 +18,16 @@ export default function Settings({ t, onClose, onError }: { t: T; onClose: () =>
   const [models, setModels] = useState<Model[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const pending = useRef(0) // actions in flight: busy stays on until the last one ends
 
-  const reload = () =>
-    Promise.all([window.api.listProviders(), window.api.listModels()]).then(([p, m]) => {
-      setProviders(p)
-      setModels(m)
-    })
+  const reload = useCallback(
+    () =>
+      Promise.all([window.api.listProviders(), window.api.listModels()]).then(([p, m]) => {
+        setProviders(p)
+        setModels(m)
+      }),
+    []
+  )
 
   const load = useEffectEvent(() => {
     reload().catch(onError)
@@ -31,23 +37,32 @@ export default function Settings({ t, onClose, onError }: { t: T; onClose: () =>
     load()
   }, [])
 
-  const run: Run = async (action) => {
-    setBusy(true)
-    try {
-      await action()
-    } catch (e) {
-      onError(e)
-    } finally {
-      await reload().catch(onError) // also after a failure: e.g. the provider was created but its models could not be listed
-      setBusy(false)
-    }
-  }
+  // Stable identity: model rows are memoized and must not re-render on every check result.
+  const run: Run = useCallback(
+    async (action) => {
+      pending.current++
+      setBusy(true)
+      try {
+        await action()
+      } catch (e) {
+        onError(e)
+      } finally {
+        await reload().catch(onError) // also after a failure: e.g. the provider was created but its models could not be listed
+        if (--pending.current === 0) setBusy(false)
+      }
+    },
+    [onError, reload]
+  )
+
+  const onModel = useCallback((m: Model) => setModels((all) => all.map((x) => (x.id === m.id ? m : x))), [])
 
   return (
     <section className="settings" aria-labelledby="settings-title">
       <div className="settings-column">
         <header className="settings-head">
-          <h1 id="settings-title">{t('settings.title')}</h1>
+          <h1 id="settings-title" tabIndex={-1}>
+            {t('settings.title')}
+          </h1>
           <button onClick={onClose}>{t('settings.back')}</button>
         </header>
         <p className="muted">{t('settings.keysNote')}</p>
@@ -76,7 +91,7 @@ export default function Settings({ t, onClose, onError }: { t: T; onClose: () =>
             t={t}
             run={run}
             busy={busy}
-            onModel={(m) => setModels((all) => all.map((x) => (x.id === m.id ? m : x)))}
+            onModel={onModel}
             onError={onError}
           />
         ))}
@@ -106,34 +121,65 @@ function ProviderCard({
 }) {
   const [key, setKey] = useState('')
   const [filter, setFilter] = useState('')
-  const [checking, setChecking] = useState<number[]>([])
+  const [checking, setChecking] = useState<ReadonlySet<number>>(() => new Set())
+  const inFlight = useRef(new Set<number>()) // same ids as `checking`, updated at once: a second click does not queue twice
+  const alive = useRef(false) // false once the provider is gone: no more checks, no state updates
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const shown = models.filter((m) => m.name.toLowerCase().includes(filter.trim().toLowerCase()))
+  const deleteButton = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef(false)
+
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    return models.filter((m) => m.name.toLowerCase().includes(q))
+  }, [models, filter])
   const enabled = models.filter((m) => m.enabled)
+  const allChecking = enabled.length > 0 && enabled.every((m) => checking.has(m.id))
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  // Cancelling the confirmation gives focus back to the button that opened it (it is re-mounted only now).
+  useEffect(() => {
+    if (!confirmDelete && returnFocus.current) {
+      returnFocus.current = false
+      deleteButton.current?.focus()
+    }
+  }, [confirmDelete])
 
   // Not through run(): a check can take seconds and must not lock the rest of the page.
-  async function check(ids: number[]) {
-    const queue = ids.filter((id) => !checking.includes(id))
-    setChecking((c) => [...c, ...queue])
-    const worker = async () => {
-      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-        try {
-          onModel(await window.api.checkModel(id))
-        } catch (e) {
-          onError(e)
-        } finally {
-          setChecking((c) => c.filter((x) => x !== id))
+  const check: Check = useCallback(
+    async (ids) => {
+      const queue = ids.filter((id) => !inFlight.current.has(id))
+      if (queue.length === 0) return
+      queue.forEach((id) => inFlight.current.add(id))
+      setChecking((c) => new Set([...c, ...queue]))
+      const worker = async () => {
+        for (let next = queue.shift(); next !== undefined && alive.current; next = queue.shift()) {
+          const id = next
+          try {
+            const m = await window.api.checkModel(id)
+            if (alive.current) onModel(m)
+          } catch (e) {
+            if (alive.current) onError(e)
+          } finally {
+            inFlight.current.delete(id)
+            if (alive.current)
+              setChecking((c) => {
+                const rest = new Set(c)
+                rest.delete(id)
+                return rest
+              })
+          }
         }
       }
-    }
-    await Promise.all(Array.from({ length: CHECK_PARALLEL }, worker))
-  }
-
-  function status(m: Model) {
-    if (checking.includes(m.id)) return { className: 'state', label: t('models.checking') }
-    if (m.checked_at === null) return { className: 'state', label: t('models.unchecked') }
-    return m.check_error === null ? { className: 'state ok', label: t('models.ok') } : { className: 'state fail', label: t('models.failed') }
-  }
+      await Promise.all(Array.from({ length: CHECK_PARALLEL }, worker))
+    },
+    [onModel, onError]
+  )
 
   function saveKey(e: FormEvent) {
     e.preventDefault()
@@ -145,10 +191,24 @@ function ProviderCard({
       })
   }
 
-  const save = (m: Model, change: Partial<ModelMeta>) =>
-    run(() =>
-      window.api.updateModel(m.id, { enabled: m.enabled, context: m.context, cost_in: m.cost_in, cost_out: m.cost_out, json: m.json, ...change })
-    )
+  const save: Save = useCallback(
+    (m, change) =>
+      run(() =>
+        window.api.updateModel(m.id, { enabled: m.enabled, context: m.context, cost_in: m.cost_in, cost_out: m.cost_out, json: m.json, ...change })
+      ),
+    [run]
+  )
+
+  function cancelDelete() {
+    returnFocus.current = true
+    setConfirmDelete(false)
+  }
+
+  function remove() {
+    // The card disappears with the provider: move focus to the page title first.
+    document.getElementById('settings-title')?.focus()
+    void run(() => window.api.deleteProvider(p.id))
+  }
 
   return (
     <article className="provider" aria-label={p.name}>
@@ -159,7 +219,10 @@ function ProviderCard({
       </header>
 
       <form className="key" onSubmit={saveKey}>
-        <span className={p.has_key ? 'key-state set' : 'key-state'}>{t(p.has_key ? 'provider.keySet' : 'provider.keyMissing')}</span>
+        <span className={p.has_key ? 'key-state set' : 'key-state'}>
+          {p.has_key && <span aria-hidden="true">● </span>}
+          {t(p.has_key ? 'provider.keySet' : 'provider.keyMissing')}
+        </span>
         <input
           type="password"
           aria-label={t('provider.keyLabel', { name: p.name })}
@@ -180,12 +243,20 @@ function ProviderCard({
       </form>
 
       {confirmDelete ? (
-        <div className="provider-actions confirm" role="group" aria-label={t('provider.delete')}>
-          <p>{t('provider.deleteConfirm', { name: p.name })}</p>
-          <button autoFocus onClick={() => setConfirmDelete(false)}>
+        <div
+          className="provider-actions confirm"
+          role="group"
+          aria-label={t('provider.delete')}
+          aria-describedby={`confirm-${p.id}`}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') cancelDelete()
+          }}
+        >
+          <p id={`confirm-${p.id}`}>{t('provider.deleteConfirm', { name: p.name })}</p>
+          <button autoFocus onClick={cancelDelete}>
             {t('common.cancel')}
           </button>
-          <button className="destructive" disabled={busy} onClick={() => run(() => window.api.deleteProvider(p.id))}>
+          <button className="destructive" disabled={busy} onClick={remove}>
             {t('provider.delete')}
           </button>
         </div>
@@ -194,10 +265,11 @@ function ProviderCard({
           <button disabled={busy} onClick={() => run(() => window.api.refreshModels(p.id))}>
             {t('provider.refresh')}
           </button>
-          <button disabled={enabled.length === 0 || enabled.every((m) => checking.includes(m.id))} onClick={() => check(enabled.map((m) => m.id))}>
+          {/* aria-disabled, not disabled: a disabled button drops focus right after the click that started the checks. */}
+          <button disabled={enabled.length === 0} aria-disabled={allChecking || undefined} onClick={() => void check(enabled.map((m) => m.id))}>
             {t('models.checkAll')} ({enabled.length})
           </button>
-          <button className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
+          <button ref={deleteButton} className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
             {t('provider.delete')}
           </button>
         </div>
@@ -231,63 +303,9 @@ function ProviderCard({
                 </tr>
               </thead>
               <tbody>
-                {shown.map((m) => {
-                  const s = status(m)
-                  return (
-                    <Fragment key={m.id}>
-                      <tr>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`${t('models.enabled')}: ${m.name}`}
-                            checked={m.enabled}
-                            disabled={busy}
-                            onChange={(e) => {
-                              const on = e.target.checked
-                              // Checked as soon as it is enabled: no first question wasted on a dead model.
-                              void save(m, { enabled: on }).then(() => (on ? check([m.id]) : undefined))
-                            }}
-                          />
-                        </td>
-                        <th scope="row">{m.name}</th>
-                        <NumberCell t={t} label={`${t('models.context')}: ${m.name}`} value={m.context} step={1} onSave={(v) => save(m, { context: v })} />
-                        <NumberCell t={t} label={`${t('models.costIn')}: ${m.name}`} value={m.cost_in} step={0.01} onSave={(v) => save(m, { cost_in: v })} />
-                        <NumberCell t={t} label={`${t('models.costOut')}: ${m.name}`} value={m.cost_out} step={0.01} onSave={(v) => save(m, { cost_out: v })} />
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`${t('models.json')}: ${m.name}`}
-                            checked={m.json}
-                            disabled={busy}
-                            onChange={(e) => save(m, { json: e.target.checked })}
-                          />
-                        </td>
-                        <td className="status">
-                          <div>
-                            <span className={s.className}>{s.label}</span>
-                            <button
-                              type="button"
-                              className="icon"
-                              aria-label={t('models.checkLabel', { name: m.name })}
-                              title={t('models.check')}
-                              disabled={checking.includes(m.id)}
-                              onClick={() => check([m.id])}
-                            >
-                              <svg viewBox="0 0 16 16" aria-hidden="true">
-                                <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5" />
-                              </svg>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {m.check_error !== null && !checking.includes(m.id) && (
-                        <tr className="check-error">
-                          <td colSpan={7}>{m.check_error}</td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  )
-                })}
+                {shown.map((m) => (
+                  <ModelRow key={m.id} m={m} checking={checking.has(m.id)} busy={busy} t={t} save={save} check={check} />
+                ))}
               </tbody>
             </table>
           </div>
@@ -297,20 +315,135 @@ function ProviderCard({
   )
 }
 
-/** Edited freely, saved on blur; empty = unknown. Keyed by value so a reload (or a rejected value) resets it. */
-function NumberCell({ t, label, value, step, onSave }: { t: T; label: string; value: number | null; step: number; onSave: (v: number | null) => void }) {
+/** Memoized: during "check all" only the rows whose status changed re-render. */
+const ModelRow = memo(function ModelRow({
+  m,
+  checking,
+  busy,
+  t,
+  save,
+  check
+}: {
+  m: Model
+  checking: boolean
+  busy: boolean
+  t: T
+  save: Save
+  check: Check
+}) {
+  const ok = !checking && m.checked_at !== null && m.check_error === null
+  const fail = !checking && m.checked_at !== null && m.check_error !== null
+  const label = checking
+    ? t('models.checking')
+    : m.checked_at === null
+      ? t('models.unchecked')
+      : ok
+        ? t('models.ok')
+        : t('models.failed')
+  const errorId = `check-error-${m.id}`
+  const showError = !checking && m.check_error !== null
+
   return (
-    <td>
+    <Fragment>
+      <tr>
+        <td>
+          <input
+            type="checkbox"
+            aria-label={`${t('models.enabled')}: ${m.name}`}
+            checked={m.enabled}
+            disabled={busy}
+            onChange={(e) => {
+              const on = e.target.checked
+              // Checked as soon as it is enabled: no first question wasted on a dead model.
+              void save(m, { enabled: on }).then(() => (on ? check([m.id]) : undefined))
+            }}
+          />
+        </td>
+        <th scope="row">{m.name}</th>
+        <NumberCell t={t} heading={t('models.context')} model={m.name} value={m.context} step={1} integer onSave={(v) => save(m, { context: v })} />
+        <NumberCell t={t} heading={t('models.costIn')} model={m.name} value={m.cost_in} step={0.01} onSave={(v) => save(m, { cost_in: v })} />
+        <NumberCell t={t} heading={t('models.costOut')} model={m.name} value={m.cost_out} step={0.01} onSave={(v) => save(m, { cost_out: v })} />
+        <td data-label={t('models.json')}>
+          <input
+            type="checkbox"
+            aria-label={`${t('models.json')}: ${m.name}`}
+            checked={m.json}
+            disabled={busy}
+            onChange={(e) => save(m, { json: e.target.checked })}
+          />
+        </td>
+        <td className="status">
+          <div>
+            <span className={ok ? 'state ok' : fail ? 'state fail' : 'state'}>
+              {(ok || fail) && <span aria-hidden="true">{ok ? '✓ ' : '✕ '}</span>}
+              <span>{label}</span>
+            </span>
+            <button
+              type="button"
+              className="icon"
+              aria-label={t('models.checkLabel', { name: m.name })}
+              title={t('models.check')}
+              aria-disabled={checking || undefined}
+              aria-describedby={showError ? errorId : undefined}
+              onClick={() => void check([m.id])}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5" />
+              </svg>
+            </button>
+          </div>
+        </td>
+      </tr>
+      {showError && (
+        <tr className="check-error">
+          <td id={errorId} colSpan={7}>
+            {m.check_error}
+          </td>
+        </tr>
+      )}
+    </Fragment>
+  )
+})
+
+/**
+ * Edited freely, saved on blur; empty = unknown. Keyed by value so a reload resets it.
+ * An invalid value (negative, not a number, not an integer for context) is never sent: the saved one comes back.
+ * data-label: the column heading, shown next to the field when the table turns into cards.
+ */
+function NumberCell({
+  t,
+  heading,
+  model,
+  value,
+  step,
+  integer = false,
+  onSave
+}: {
+  t: T
+  heading: string
+  model: string
+  value: number | null
+  step: number
+  integer?: boolean
+  onSave: (v: number | null) => void
+}) {
+  return (
+    <td data-label={heading}>
       <input
         key={String(value)}
         type="number"
         min={0}
         step={step}
-        aria-label={label}
+        aria-label={`${heading}: ${model}`}
         placeholder={t('models.unknown')}
         defaultValue={value ?? ''}
         onBlur={(e) => {
-          const next = e.target.value.trim() === '' ? null : Number(e.target.value)
+          const text = e.target.value.trim()
+          const next = text === '' ? null : Number(text)
+          if (next !== null && (!Number.isFinite(next) || next < 0 || (integer && !Number.isInteger(next)))) {
+            e.target.value = value === null ? '' : String(value)
+            return
+          }
           if (next !== value) onSave(next)
         }}
       />

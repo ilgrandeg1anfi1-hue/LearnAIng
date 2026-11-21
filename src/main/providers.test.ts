@@ -2,6 +2,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connect, ProviderError, type ChatMessage, type Connection } from './providers'
+import { KEY_FRAGMENT_MIN } from './security'
 
 // Mock HTTP server: each test sets `handler`; every request is recorded in `seen`.
 type Handler = (req: IncomingMessage, res: ServerResponse) => void
@@ -32,6 +33,7 @@ afterEach(() => {
 })
 
 const KEY = 'sk-test-SECRET-0123456789' // gitleaks:allow (fake key, only sent to the local mock)
+const ESC_KEY = 'sk-test-FAKE"q\\7Zp9Lm2Xw4Rt8Vb6' // gitleaks:allow (fake key with the characters JSON and URLs escape)
 const openai = (c: Partial<Connection> = {}) => connect({ kind: 'openai-compatible', baseUrl: base, apiKey: KEY, ...c })
 const anthropic = () => connect({ kind: 'anthropic', baseUrl: base, apiKey: KEY })
 const chat: ChatMessage[] = [{ role: 'user', content: 'Ciao' }]
@@ -58,6 +60,14 @@ async function failure(p: Promise<unknown>): Promise<ProviderError> {
   )
   expect(e).toBeInstanceOf(ProviderError)
   return e as ProviderError
+}
+
+/** True if `text` holds a run of KEY_FRAGMENT_MIN characters of `key`, plain, JSON-escaped or URL-encoded. */
+function leaksKey(text: string, key: string): boolean {
+  return [key, JSON.stringify(key).slice(1, -1), encodeURIComponent(key)].some((form) => {
+    for (let i = 0; i + KEY_FRAGMENT_MIN <= form.length; i++) if (text.includes(form.slice(i, i + KEY_FRAGMENT_MIN))) return true
+    return false
+  })
 }
 
 describe('openai-compatible', () => {
@@ -127,6 +137,20 @@ describe('openai-compatible', () => {
     expect((await failure(collect(openai().stream(chat, { model: 'm', maxTokens: 10 })))).code).toBe('badResponse')
   })
 
+  it('stops a stream that exceeds the size cap', async () => {
+    // 17 MiB of ':' with no newline: the cap must trip before the whole body is buffered.
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent++ < 17) controller.enqueue(new Uint8Array(1 << 20).fill(0x3a))
+        else controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', async () => new Response(body, { status: 200 }))
+    expect((await failure(collect(openai().stream(chat, { model: 'm', maxTokens: 10 })))).code).toBe('badResponse')
+    expect(sent).toBeLessThanOrEqual(18) // the reader was cancelled, not drained
+  })
+
   it('lists models, with metadata when the server gives it (OpenRouter)', async () => {
     handler = (_req, res) =>
       res.end(
@@ -188,6 +212,26 @@ describe('anthropic', () => {
     expect(e).toMatchObject({ code: 'server', detail: 'Overloaded' })
   })
 
+  it('reports a stream cut before message_stop instead of returning partial text', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Ci' } })}\n\n`)
+    }
+    const e = await failure(collect(anthropic().stream(chat, { model: 'c', maxTokens: 10 })))
+    expect(e).toMatchObject({ code: 'network', detail: 'stream ended before message_stop' })
+  })
+
+  it('reads a final event that has no trailing newline', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(
+        `data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Ciao' } })}\n\n` +
+          `data: ${JSON.stringify({ type: 'message_stop' })}`
+      )
+    }
+    expect(await collect(anthropic().stream(chat, { model: 'c', maxTokens: 10 }))).toBe('Ciao')
+  })
+
   it('lists models with their context window', async () => {
     handler = (_req, res) => res.end(JSON.stringify({ data: [{ id: 'claude-a', max_input_tokens: 1000000 }, { id: 'claude-b' }], has_more: false }))
     expect(await anthropic().models()).toEqual([
@@ -234,12 +278,69 @@ describe('errors', () => {
     expect(e.detail).not.toContain(KEY.slice(0, 6))
   })
 
+  it('masks a partial OpenAI-style echo of a key with " and \\', async () => {
+    const partial = `${ESC_KEY.slice(0, 12)}${'*'.repeat(16)}${ESC_KEY.slice(-4)}`
+    handler = (_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: `Incorrect API key provided: ${partial}` } }))
+    }
+    const e = await failure(collect(openai({ apiKey: ESC_KEY }).stream(chat, { model: 'm', maxTokens: 10 })))
+    expect(e.detail).toBe('HTTP 401: Incorrect API key provided: ' + '*'.repeat(22)) // 3 + 16 + 3: the masks and the stars
+    expect(leaksKey(e.message, ESC_KEY)).toBe(false)
+    expect(e.detail.length).toBeLessThanOrEqual(300)
+  })
+
+  it('masks a key JSON-escaped inside an error object', async () => {
+    handler = (_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { code: 'invalid', detail: ESC_KEY } }))
+    }
+    const e = await failure(collect(openai({ apiKey: ESC_KEY }).stream(chat, { model: 'm', maxTokens: 10 })))
+    expect(e.detail).toBe('HTTP 401: {"code":"invalid","detail":"***"}')
+    expect(leaksKey(e.message, ESC_KEY)).toBe(false)
+  })
+
+  it('masks a partial key straddling the 300-character cut', async () => {
+    // The key starts at character 295: cutting before masking would leave 'sk-te' in the detail.
+    const prefix = 'HTTP 401: '
+    handler = (_req, res) => {
+      res.writeHead(401)
+      res.end('x'.repeat(295 - prefix.length) + ESC_KEY)
+    }
+    const e = await failure(collect(openai({ apiKey: ESC_KEY }).stream(chat, { model: 'm', maxTokens: 10 })))
+    expect(e.detail).toBe(prefix + 'x'.repeat(285) + '***')
+    expect(e.detail.length).toBeLessThanOrEqual(300)
+    expect(leaksKey(e.message, ESC_KEY)).toBe(false)
+  })
+
   it('keeps a plain-text error body', async () => {
     handler = (_req, res) => {
       res.writeHead(502)
       res.end('Bad gateway')
     }
     expect(await failure(openai().models())).toMatchObject({ code: 'server', detail: 'HTTP 502: Bad gateway' })
+  })
+
+  it('caps a model listing that is too large', async () => {
+    handler = (_req, res) => res.end('x'.repeat(9 * 1024 * 1024))
+    expect((await failure(openai().models())).code).toBe('badResponse')
+  })
+
+  it('drops an oversized error body and keeps the status text', async () => {
+    handler = (_req, res) => {
+      res.writeHead(500, 'Oops')
+      res.end('x'.repeat(100_000))
+    }
+    expect(await failure(openai().models())).toMatchObject({ code: 'server', detail: 'HTTP 500: Oops' })
+  })
+
+  it('names the error hidden in an AggregateError cause (localhost IPv4/IPv6)', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('fetch failed', { cause: new AggregateError([Object.assign(new Error('connect ECONNREFUSED ::1:11434'), { code: 'ECONNREFUSED' })], '') })
+    })
+    const e = await failure(openai({ baseUrl: 'http://localhost:11434/v1' }).models())
+    expect(e.code).toBe('network')
+    expect(e.detail).toContain('ECONNREFUSED')
   })
 
   it('reports a server that is not running', async () => {

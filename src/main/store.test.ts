@@ -64,6 +64,14 @@ describe('migrations', () => {
     expect(tables(db)).toEqual(['a'])
   })
 
+  it('report the original error when a step already closed its transaction', () => {
+    const db = new DatabaseSync(':memory:')
+    // The step rolls back by itself, so a second ROLLBACK would fail and hide the syntax error.
+    expect(() => migrate(db, ['CREATE TABLE a (x); ROLLBACK; NOT SQL'])).toThrow(/syntax error/)
+    expect(version(db)).toBe(0)
+    expect(tables(db)).toEqual([])
+  })
+
   it('refuse a database written by a newer app', () => {
     const db = new DatabaseSync(':memory:')
     db.exec(`PRAGMA user_version = ${migrations.length + 1}`)
@@ -87,6 +95,19 @@ describe('openDb', () => {
     expect(listChats(second).map((c) => c.title)).toEqual(['persisted'])
     expect(listMessages(second, chat.id).map((m) => m.content)).toEqual(['hello'])
     second.close()
+  })
+
+  it('enables foreign keys on open', () => {
+    const db = openDb(join(dir, 'fk.db'))
+    expect(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1)
+    db.close()
+  })
+
+  it('sets a busy timeout so a second app instance waits for the lock', () => {
+    const file = join(dir, 'busy.db')
+    const db = openDb(file)
+    expect(db.prepare('PRAGMA busy_timeout').get()?.timeout).toBe(5000)
+    db.close()
   })
 })
 

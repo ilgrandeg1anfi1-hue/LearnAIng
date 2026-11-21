@@ -37,10 +37,17 @@ export type ProviderInput = { name: string; kind: Kind; base_url: string }
 export type ModelMeta = { enabled: boolean; context: number | null; cost_in: number | null; cost_out: number | null; json: boolean }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+/** Exactly these own keys, no more, no less (`__proto__` included). */
+const hasKeys = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k))
 
-/** Provider endpoint: http(s) without credentials, query or fragment (nothing secret ends up in a URL). */
+/**
+ * Provider endpoint: http(s) without credentials, query or fragment (nothing secret ends up in a URL).
+ * The raw text is checked too, because WHATWG URL silently drops tabs/newlines and accepts "https:host" and "https://:@host".
+ */
 export function isEndpoint(v: unknown): v is string {
   if (typeof v !== 'string' || v.length > 500) return false
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what this rejects
+  if (!/^https?:\/\//i.test(v) || /[\s\x00-\x1f\x7f]/.test(v) || /^https?:\/\/[^/?#]*@/i.test(v) || /[?#]/.test(v)) return false
   try {
     const u = new URL(v)
     return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash
@@ -51,7 +58,7 @@ export function isEndpoint(v: unknown): v is string {
 
 /** Exactly { name, kind, base_url }. */
 export function isProviderInput(v: unknown): v is ProviderInput {
-  return isRecord(v) && Object.keys(v).length === 3 && isText(v.name, 100) && kinds.includes(v.kind as Kind) && isEndpoint(v.base_url)
+  return isRecord(v) && hasKeys(v, ['name', 'kind', 'base_url']) && isText(v.name, 100) && kinds.includes(v.kind as Kind) && isEndpoint(v.base_url)
 }
 
 /** Printable ASCII without spaces: what API keys look like, and always a valid header value. */
@@ -66,7 +73,7 @@ const isCost = (v: unknown) => v === null || (typeof v === 'number' && Number.is
 export function isModelMeta(v: unknown): v is ModelMeta {
   return (
     isRecord(v) &&
-    Object.keys(v).length === 5 &&
+    hasKeys(v, ['enabled', 'context', 'cost_in', 'cost_out', 'json']) &&
     typeof v.enabled === 'boolean' &&
     typeof v.json === 'boolean' &&
     isCount(v.context) &&
@@ -75,7 +82,19 @@ export function isModelMeta(v: unknown): v is ModelMeta {
   )
 }
 
-const isLoopback = (host: string) => host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host)
+/** WHATWG writes IPv4 inside IPv6 as hex ([::ffff:127.0.0.1] → [::ffff:7f00:1]): back to dotted IPv4. */
+function ipv4Of(host: string): string {
+  const m = /^\[::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(host)
+  if (!m) return host
+  const a = parseInt(m[1], 16)
+  const b = parseInt(m[2], 16)
+  return [a >> 8, a & 255, b >> 8, b & 255].join('.')
+}
+
+const isLoopback = (host: string) => {
+  const h = ipv4Of(host)
+  return h === 'localhost' || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h)
+}
 
 /** A key may travel only over https, or plain http to this machine. */
 export function keyAllowed(baseUrl: string): boolean {
@@ -83,10 +102,16 @@ export function keyAllowed(baseUrl: string): boolean {
   return u.protocol === 'https:' || isLoopback(u.hostname)
 }
 
-/** Server on this machine or the local network (private IPv4, mDNS): prompts stay off the internet. */
+/** Server on this machine or the local network (private IPv4, IPv6 unique-local and link-local, mDNS): prompts stay off the internet. */
 export function isLocalUrl(baseUrl: string): boolean {
   const host = new URL(baseUrl).hostname
-  return isLoopback(host) || /^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host) || host.endsWith('.local')
+  const v4 = ipv4Of(host)
+  return (
+    isLoopback(host) ||
+    /^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(v4) ||
+    /^\[(f[cd]|fe[89ab])[0-9a-f]*:/.test(host) ||
+    host.endsWith('.local')
+  )
 }
 
 /** Only http(s) links may be handed to the system browser. */
@@ -96,4 +121,37 @@ export function isExternalUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/** Shortest key fragment that gets masked: shorter runs match ordinary text too often. */
+export const KEY_FRAGMENT_MIN = 4
+
+/**
+ * Masks every run of at least KEY_FRAGMENT_MIN characters that is part of the key (prefix, suffix, middle, whole),
+ * also in its JSON-escaped and URL-encoded forms: servers echo keys partially or re-encoded in their errors.
+ * Ordinary text sharing 4+ characters with the key is masked too: it is error text, so that is acceptable.
+ */
+export function redactKey(text: string, key: string | undefined): string {
+  if (!key) return text
+  const variants = [...new Set([key, JSON.stringify(key).slice(1, -1), encodeURIComponent(key)])]
+  const min = Math.min(KEY_FRAGMENT_MIN, key.length)
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    // Longest run from i that is still a substring of some variant.
+    let best = 0
+    for (const v of variants) {
+      let len = 0
+      while (i + len < text.length && v.includes(text.slice(i, i + len + 1))) len++
+      best = Math.max(best, len)
+    }
+    if (best >= min) {
+      out += '***'
+      i += best
+    } else {
+      out += text[i]
+      i++
+    }
+  }
+  return out
 }

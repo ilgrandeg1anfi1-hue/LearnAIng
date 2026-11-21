@@ -11,6 +11,10 @@ describe('i18n', () => {
       for (const [key, text] of Object.entries(dict)) {
         expect(text.trim(), key).not.toBe('')
         expect(placeholders(text), key).toEqual(placeholders(base[key as keyof typeof base]))
+        // Multi-line texts (the rotating greetings) are picked by position: same count, no empty line.
+        const lines = text.split('\n')
+        expect(lines.length, key).toBe(base[key as keyof typeof base].split('\n').length)
+        expect(lines.every((l) => l.trim() !== ''), key).toBe(true)
       }
     }
   })

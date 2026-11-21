@@ -24,7 +24,8 @@
   --raised: light-dark(#ffffff, #2c2c2e);
   --bubble: light-dark(#f0f0f2, #2c2c2e);
   --ink: light-dark(#1d1d1f, #f5f5f7);
-  --muted: light-dark(#6e6e73, #98989d);
+  /* Keeps 4.5:1 on every surface, including the translucent fills (see the contrast audit in PROGRESS). */
+  --muted: light-dark(#636368, #a1a1a6);
   --line: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.08));
   --fill: light-dark(rgb(0 0 0 / 0.04), rgb(255 255 255 / 0.06));
   --fill-strong: light-dark(rgb(0 0 0 / 0.075), rgb(255 255 255 / 0.11));
@@ -92,13 +93,15 @@ button:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled='true'] {
   cursor: default;
   opacity: 0.45;
 }
 
+/* Solid accent: a 55% ring is about 2:1 against white, below the 3:1 WCAG asks of focus indicators. */
 :focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: 3px solid var(--accent);
   outline-offset: 1px;
 }
 
@@ -131,6 +134,8 @@ svg {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  /* Without these a long chat title widens the single column of the narrow layout past the window. */
+  min-width: 0;
   min-height: 0;
   padding: 1rem 0.625rem 0.875rem;
   background: var(--side);
@@ -277,6 +282,17 @@ svg {
 
 .history .icon:last-child:hover {
   color: var(--danger);
+}
+
+/* No hover on touch screens: the row actions stay visible and keep room next to the title. */
+@media (hover: none) {
+  .history li .open {
+    padding-right: 3.75rem;
+  }
+
+  .history li .icon {
+    opacity: 1;
+  }
 }
 
 .history input {
@@ -603,6 +619,7 @@ button.destructive:hover:not(:disabled),
   border-top: 1px solid var(--line);
 }
 
+/* Wide tables scroll sideways in their own box; cells must not break words (.prose has overflow-wrap: anywhere). */
 .prose table {
   border-collapse: collapse;
   font-size: 0.9375rem;
@@ -671,8 +688,9 @@ button.destructive:hover:not(:disabled),
   transition: border-color 0.15s;
 }
 
+/* The textarea has no outline of its own: the field border is its focus indicator. */
 .composer .field:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  border-color: var(--accent);
 }
 
 .composer textarea {
@@ -869,7 +887,7 @@ button.destructive:hover:not(:disabled),
 
 .settings input:focus-visible,
 .settings select:focus-visible {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  border-color: var(--accent);
   outline: 3px solid color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
@@ -948,8 +966,7 @@ button.destructive:hover:not(:disabled),
   color: var(--ink);
 }
 
-.key-state.set::before {
-  content: '● ';
+.key-state.set > [aria-hidden] {
   color: #30a46c;
 }
 
@@ -999,14 +1016,6 @@ button.destructive:hover:not(:disabled),
   color: var(--danger);
 }
 
-.state.ok::before {
-  content: '✓ ';
-}
-
-.state.fail::before {
-  content: '✕ ';
-}
-
 /* Why the last check failed, under the model it belongs to. */
 .models tr.check-error td {
   padding-top: 0;
@@ -1021,6 +1030,7 @@ button.destructive:hover:not(:disabled),
 }
 
 .models {
+  container-type: inline-size;
   max-height: 22rem;
   overflow: auto;
   border: 1px solid var(--line);
@@ -1050,8 +1060,11 @@ button.destructive:hover:not(:disabled),
   font-weight: 500;
 }
 
+/* The name takes whatever the other columns leave and ends in an ellipsis: real gateway names
+   (meta-llama/llama-3.3-70b-instruct…) must not push the status out of view. */
 .models tbody th {
-  max-width: 18rem;
+  width: 100%;
+  max-width: 0;
   overflow: hidden;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -1072,6 +1085,92 @@ button.destructive:hover:not(:disabled),
   white-space: normal;
 }
 
+/* Too narrow for seven columns (sidebar next to a small window, or the narrow layout): each model
+   becomes two lines, name and status above, fields with their own label below. */
+@container (max-width: 42rem) {
+  .models thead {
+    display: none;
+  }
+
+  .models tbody tr {
+    display: grid;
+    grid-template-columns: auto repeat(3, minmax(0, 1fr)) auto;
+    grid-template-areas:
+      'on name name name state'
+      '. ctx in out json';
+    align-items: end;
+    gap: 0.375rem 0.625rem;
+    padding: 0.5rem 0.625rem 0.625rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .models tbody tr > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .models tbody tr:last-child,
+  .models tbody tr:has(+ tr.check-error) {
+    border-bottom: 0;
+  }
+
+  .models tbody td:nth-child(1) {
+    grid-area: on;
+    align-self: center;
+  }
+
+  .models tbody th {
+    grid-area: name;
+    align-self: center;
+    width: auto;
+    max-width: none;
+  }
+
+  .models tbody td:nth-child(3) {
+    grid-area: ctx;
+  }
+
+  .models tbody td:nth-child(4) {
+    grid-area: in;
+  }
+
+  .models tbody td:nth-child(5) {
+    grid-area: out;
+  }
+
+  .models tbody td:nth-child(6) {
+    grid-area: json;
+  }
+
+  .models td.status {
+    grid-area: state;
+    align-self: center;
+  }
+
+  .models td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 0.25rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    white-space: normal;
+  }
+
+  .models td[data-label]::before {
+    content: attr(data-label);
+  }
+
+  .models input[type='number'] {
+    width: 100%;
+  }
+
+  .models tbody tr.check-error {
+    display: block;
+    padding-top: 0;
+  }
+}
+
 .provider.add {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
@@ -1083,8 +1182,10 @@ button.destructive:hover:not(:disabled),
   grid-column: 1 / -1;
 }
 
+/* minmax: fields shrink with the column instead of keeping their intrinsic width. */
 .provider.add label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.3rem;
   color: var(--muted);
   font-size: 0.8125rem;
@@ -1111,20 +1212,43 @@ button.destructive:hover:not(:disabled),
   }
 }
 
+/* Forced colors drop backgrounds: controls, the active row and the error bar get an outline that
+   survives (outline colours are forced too, transparent ones become visible). */
+@media (forced-colors: active) {
+  button,
+  select,
+  .history li.active,
+  .error {
+    outline: 1px solid transparent;
+  }
+
+  .typing span {
+    forced-color-adjust: none;
+  }
+}
+
 @media (max-width: 760px) {
   #root {
     grid-template-columns: 1fr;
     grid-template-rows: auto 1fr;
   }
 
+  /* The whole sidebar scrolls: in 38vh the history alone would shrink to nothing and the
+     preferences would spill over the conversation. */
   .sidebar {
     max-height: 38vh;
+    overflow-y: auto;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
 
+  .sidebar > * {
+    flex: none;
+  }
+
   .column,
-  .composer {
+  .composer,
+  .settings-column {
     padding-left: 1rem;
     padding-right: 1rem;
   }

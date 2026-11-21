@@ -2,9 +2,7 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
-## [Non rilasciato]
-
-## [0.2.0-fase2] - 2026-11-20
+## [0.2.0-fase2] - 2026-11-21
 ### Aggiunto
 - Provider reali senza SDK (`fetch` + SSE): `openai-compatible` (OpenAI, OpenRouter, Ollama, LM Studio, endpoint personalizzati) e `anthropic`. Interfaccia unica `stream(messages, {model, json?, maxTokens, signal})`, modalità JSON, errori chiari e tradotti (rete, chiave, modello, limiti, server), annullamento (ADR 008).
 - Risposte in streaming nella chat, pulsante "Interrompi" (la parte già ricevuta resta salvata).
@@ -15,6 +13,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 
 ### Sicurezza
 - API key cifrate con `safeStorage` (DPAPI, varianti asincrone con ricifratura quando Windows la chiede) in una tabella separata, decifrate solo nel main al momento della richiesta; il renderer sa solo se una chiave c'è. Endpoint immutabile, niente redirect con la chiave, chiave solo su `https` o loopback, chiave mascherata in ogni errore.
+- Chiave API mascherata anche quando il provider la restituisce solo in parte (prefisso, ultime cifre, forma `sk-…****abcd`) o codificata (JSON, URL) nei messaggi d'errore: prima veniva nascosta solo se ripetuta per intero, quindi frammenti potevano arrivare alla barra d'errore, ai log e al motivo della verifica salvato nel database. Sanitizzatore unico `redactKey()` in `src/main/security.ts`.
+- Download bloccati a livello di sessione: un link `download` nel testo del modello non può salvare file senza passare dalla conferma dei link.
 
 ### Rimosso
 - Provider finto `echo`.
@@ -28,6 +28,15 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 ### Corretto
 - Exe portable in una cartella non scrivibile: messaggio d'errore tradotto e uscita pulita invece di un'eccezione con stack trace all'avvio.
 - Elenchi a discesa (modello, lingua, tema) illeggibili in tema scuro: testo chiaro su un popup bianco.
+- Finestra ridimensionata: sotto i 760 px l'app usciva dalla finestra (titolo di chat lungo), l'elenco delle chat spariva e le preferenze finivano sopra la conversazione; nelle impostazioni la colonna "Stato" dei modelli restava tagliata (con nomi di modello reali già a 1200×800). Ora la sidebar stretta scorre, il nome del modello si accorcia con "…" e, quando la tabella non entra, ogni modello va su due righe con le etichette accanto ai campi. Dimensione minima della finestra: circa 400×360 di contenuto.
+- Avviata con `npm run dev` la finestra mostrava l'icona di Electron invece di quella dell'app.
+- Eliminare una chat mentre risponde ora interrompe la richiesta (prima continuava a consumare token e finiva in errore).
+- Chat lunghe: il markdown dei messaggi già ricevuti non viene più rielaborato a ogni token e a ogni tasto premuto.
+- Seconda istanza dell'app: attende fino a 5 s il lock del database invece di fallire subito con "database is locked".
+- Su schermi touch le azioni rinomina/elimina della cronologia sono sempre visibili.
+
+### Limiti noti
+- Provata dal vivo con Ollama e con modelli cloud raggiunti da un gateway locale `openai-compatible`; non ancora con un endpoint `https` diretto né con l'adapter `anthropic` (coperti solo dai test con server mock).
 
 ### Test
 - E2E di regressione per la cartella dati non creabile; E2E di persistenza su percorso con spazi, accenti e caratteri CJK.

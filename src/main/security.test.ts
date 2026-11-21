@@ -10,7 +10,9 @@ import {
   isSetting,
   isText,
   isTrustedSender,
-  keyAllowed
+  KEY_FRAGMENT_MIN,
+  keyAllowed,
+  redactKey
 } from './security'
 
 const prod = 'file:///C:/app/resources/app.asar/out/renderer/index.html'
@@ -119,6 +121,32 @@ describe('provider validators', () => {
     }
     for (const u of ['https://api.openai.com/v1', 'http://172.32.0.1', 'http://10.example.com', 'http://8.8.8.8']) expect(isLocalUrl(u)).toBe(false)
   })
+
+  it('recognizes IPv4-mapped and IPv6 local forms', () => {
+    expect(isEndpoint('http://[::ffff:127.0.0.1]:1234/v1')).toBe(true)
+    expect(keyAllowed('http://[::ffff:127.0.0.1]:1234/v1')).toBe(true)
+    expect(keyAllowed('http://[::127.0.0.1]:1234/v1')).toBe(true)
+    expect(keyAllowed('http://[::ffff:192.168.1.5]:1234/v1')).toBe(false)
+    expect(isLocalUrl('http://[::ffff:192.168.1.5]:8080')).toBe(true)
+    expect(isLocalUrl('http://[::ffff:8.8.8.8]')).toBe(false)
+    expect(isLocalUrl('http://[fd12:3456::1]:8080')).toBe(true)
+    expect(isLocalUrl('http://[fe80::1]:8080')).toBe(true)
+    expect(isLocalUrl('https://[2001:db8::1]/v1')).toBe(false)
+  })
+
+  it('checks the raw text, not only what WHATWG URL makes of it', () => {
+    for (const u of ['https:api.example.com/v1', 'https://:@api.example.com/v1', 'https://api.exa\nmple.com/v1', ' https://api.example.com', 'https://api.example.com/v1?', 'https://api.example.com/v1#']) {
+      expect(isEndpoint(u), u).toBe(false)
+    }
+    expect(isEndpoint('HTTPS://API.Example.com/v1')).toBe(true)
+  })
+
+  it('rejects extra or prototype keys, even when they are own properties from JSON', () => {
+    const provider = JSON.parse('{"name":"Ollama","kind":"openai-compatible","base_url":"http://127.0.0.1:11434/v1","__proto__":{}}')
+    expect(isProviderInput(provider)).toBe(false)
+    const meta = JSON.parse('{"enabled":true,"context":8192,"cost_in":null,"cost_out":null,"json":false,"__proto__":{}}')
+    expect(isModelMeta(meta)).toBe(false)
+  })
 })
 
 describe('isExternalUrl', () => {
@@ -128,5 +156,75 @@ describe('isExternalUrl', () => {
     for (const u of ['file:///C:/x', 'javascript:alert(1)', 'ms-settings:', 'about:blank', '']) {
       expect(isExternalUrl(u)).toBe(false)
     }
+  })
+})
+
+describe('redactKey', () => {
+  // Fake key with the characters that need escaping in JSON and in URLs.
+  const key = 'sk-test-FAKE"q\\7Zp9Lm2Xw4Rt8Vb6'
+  const variants = (k: string) => [k, JSON.stringify(k).slice(1, -1), encodeURIComponent(k)]
+  const fragments = (s: string, min: number) => {
+    const out: string[] = []
+    for (let i = 0; i + min <= s.length; i++) for (let end = i + min; end <= s.length; end++) out.push(s.slice(i, end))
+    return out
+  }
+  /** True if `out` contains any key run of KEY_FRAGMENT_MIN+ characters, plain, JSON-escaped or URL-encoded. */
+  const leaks = (out: string, k: string) => variants(k).some((v) => fragments(v, KEY_FRAGMENT_MIN).some((f) => out.includes(f)))
+
+  it('masks the exact key', () => {
+    const out = redactKey(`Incorrect API key provided: ${key}`, key)
+    expect(out).toBe('Incorrect API key provided: ***')
+    expect(leaks(out, key)).toBe(false)
+  })
+
+  it('masks a prefix, a suffix and a middle fragment', () => {
+    const prefix = redactKey(`echo ${key.slice(0, 10)} end`, key)
+    expect(prefix).toBe('echo *** end')
+    expect(leaks(prefix, key)).toBe(false)
+    const suffix = redactKey(`tail ${key.slice(-4)}`, key)
+    expect(suffix).toBe('tail ***')
+    expect(leaks(suffix, key)).toBe(false)
+    const middle = redactKey(`leaked: ${key.slice(8, 14)}!`, key)
+    expect(middle).toBe('leaked: ***!')
+    expect(leaks(middle, key)).toBe(false)
+  })
+
+  it('masks an OpenAI-style partial echo', () => {
+    const out = redactKey(`Incorrect API key provided: ${key.slice(0, 12)}${'*'.repeat(20)}${key.slice(-4)}`, key)
+    expect(out).toBe('Incorrect API key provided: ' + '*'.repeat(26)) // 3 + 20 + 3: the masks and the stars
+    expect(leaks(out, key)).toBe(false)
+  })
+
+  it('masks the JSON-escaped key', () => {
+    const out = redactKey(JSON.stringify({ k: key }), key)
+    expect(out).toBe('{"k":"***"}')
+    expect(leaks(out, key)).toBe(false)
+  })
+
+  it('masks the URL-encoded key', () => {
+    const out = redactKey(`https://example.org/?k=${encodeURIComponent(key)}`, key)
+    expect(out).toBe('https://example.org/?k=***')
+    expect(leaks(out, key)).toBe(false)
+  })
+
+  it('masks a key repeated twice', () => {
+    const out = redactKey(`${key} and ${key}`, key)
+    expect(out).toBe('*** and ***')
+    expect(leaks(out, key)).toBe(false)
+  })
+
+  it('leaves text unchanged without a key', () => {
+    expect(redactKey('HTTP 401: Unauthorized', undefined)).toBe('HTTP 401: Unauthorized')
+    expect(redactKey('HTTP 401: Unauthorized', '')).toBe('HTTP 401: Unauthorized')
+    expect(redactKey('HTTP 401: Unauthorized', key)).toBe('HTTP 401: Unauthorized')
+  })
+
+  it('masks a short key when it appears whole', () => {
+    expect(redactKey('token abc here', 'abc')).toBe('token *** here')
+    expect(redactKey('x ab', 'ab')).toBe('x ***')
+  })
+
+  it('leaves fragments shorter than KEY_FRAGMENT_MIN unmasked (documented limit)', () => {
+    expect(redactKey('prefix sk- only', key)).toBe('prefix sk- only')
   })
 })

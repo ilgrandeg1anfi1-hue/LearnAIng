@@ -45,7 +45,7 @@ export function ranked<T extends Routable>(models: T[], phase: Phase): T[] {
       compare(unchecked(a), unchecked(b)) ||
       (rule.prefer === 'cheap'
         ? compare(price(a) ?? Infinity, price(b) ?? Infinity)
-        : compare(Number(a.local), Number(b.local)) || compare(price(b) ?? 0, price(a) ?? 0) || compare(b.context ?? 0, a.context ?? 0))
+        : compare(Number(a.local), Number(b.local)) || compare(price(b) ?? -1, price(a) ?? -1) || compare(b.context ?? 0, a.context ?? 0))
   )
 }
 

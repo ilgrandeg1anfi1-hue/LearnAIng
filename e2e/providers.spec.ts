@@ -37,8 +37,12 @@ function filesContaining(dir: string, needle: string): string[] {
     .filter((f) => statSync(f).isFile() && readFileSync(f).includes(needle))
 }
 
-const KEY = 'sk-e2e-SECRET-7f3a9c41d2' // gitleaks:allow (fake key, only sent to the local mock)
+const KEY = 'sk-e2e"SECRET\\7f3a9c41d2' // gitleaks:allow (fake key with the characters JSON and URLs escape, only sent to the local mock)
 const idle = (win: Page) => expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+
+/** Every run of 6 characters of KEY, plain, JSON-escaped or URL-encoded: any echo of the key contains one of them. */
+const keyFragments = () =>
+  [KEY, JSON.stringify(KEY).slice(1, -1), encodeURIComponent(KEY)].flatMap((form) => Array.from({ length: form.length - 5 }, (_, i) => form.slice(i, i + 6)))
 
 test('the API key stays in main: never in the renderer, IPC replies, logs or files on disk', async () => {
   const dir = test.info().outputPath('data')
@@ -66,6 +70,11 @@ test('the API key stays in main: never in the renderer, IPC replies, logs or fil
   await expect(alert).toContainText('Incorrect API key provided: ***')
   await alert.getByRole('button').click()
 
+  // A partial echo (prefix, stars, suffix) is masked too.
+  await ask(win, 'PARTIAL')
+  await expect(alert).toContainText('Incorrect API key provided: ***')
+  await alert.getByRole('button').click()
+
   // Everything the renderer can obtain from main, plus the page itself.
   const visible = await win.evaluate(async () => {
     const api = window.api
@@ -81,6 +90,7 @@ test('the API key stays in main: never in the renderer, IPC replies, logs or fil
   })
   expect(visible).toContain('mock-model') // the dump is real
   expect(visible).not.toContain(KEY)
+  expect(keyFragments().filter((f) => visible.includes(f))).toEqual([])
   await app.close()
 
   // Restart: the key was stored encrypted and still works.
@@ -102,7 +112,9 @@ test('the API key stays in main: never in the renderer, IPC replies, logs or fil
 
   expect(log.join('\n')).toContain('Incorrect API key provided: ***') // main did log the provider error…
   expect(log.join('\n')).not.toContain(KEY) // …but never the key
+  expect(keyFragments().filter((f) => log.join('\n').includes(f))).toEqual([])
   expect(filesContaining(dir, KEY)).toEqual([]) // not in the database nor in Chromium's profile
+  for (const f of keyFragments()) expect(filesContaining(dir, f)).toEqual([])
 })
 
 test('replies stream in and can be stopped; the partial answer is kept', async () => {

@@ -1,6 +1,7 @@
 // Model providers over plain fetch + SSE, no SDKs. Two wire protocols cover every supported service
 // (OpenAI, OpenRouter, Ollama, LM Studio… speak "openai-compatible"). No electron import: Vitest runs it.
 // The API key arrives decrypted from index.ts and leaves only as a request header; error texts are redacted.
+import { redactKey } from './security'
 
 export type Kind = 'openai-compatible' | 'anthropic'
 export const kinds: readonly Kind[] = ['openai-compatible', 'anthropic']
@@ -31,6 +32,10 @@ const ANTHROPIC_VERSION = '2026-10-21'
 const JSON_INSTRUCTION = 'Reply with a single valid JSON value and nothing else.'
 const MODELS_TIMEOUT = 10_000
 const MAX_MODELS = 2000
+// Byte caps: a malicious or broken server must not exhaust memory. Listings are a few MB at most.
+const LIST_MAX_BYTES = 8 * 1024 * 1024
+const ERROR_MAX_BYTES = 64 * 1024
+const STREAM_MAX_BYTES = 16 * 1024 * 1024
 
 export function connect(c: Connection): Provider {
   return c.kind === 'anthropic' ? anthropic(c) : openaiCompatible(c)
@@ -66,7 +71,7 @@ function openaiCompatible(c: Connection): Provider {
       const res = await request(c, '/models', headers, undefined, signal)
       // Extra fields are OpenRouter's; other servers list ids only.
       type Listed = { id?: unknown; context_length?: unknown; pricing?: { prompt?: unknown; completion?: unknown }; supported_parameters?: unknown }
-      return listed<Listed>(c, await res.text()).map((m) => ({
+      return listed<Listed>(c, await readText(c, res, LIST_MAX_BYTES)).map((m) => ({
         name: m.id as string,
         context: positive(m.context_length),
         costIn: perMillion(m.pricing?.prompt),
@@ -94,10 +99,12 @@ function anthropic(c: Connection): Provider {
         }
         if (event.type === 'message_stop') return
       }
+      // Without message_stop the answer was cut off: do not present the partial text as complete.
+      throw fail(c, 'network', 'stream ended before message_stop')
     },
     async models(signal = AbortSignal.timeout(MODELS_TIMEOUT)) {
       const res = await request(c, '/models?limit=1000', headers, undefined, signal)
-      return listed<{ id?: unknown; max_input_tokens?: unknown }>(c, await res.text()).map((m) => ({
+      return listed<{ id?: unknown; max_input_tokens?: unknown }>(c, await readText(c, res, LIST_MAX_BYTES)).map((m) => ({
         name: m.id as string,
         context: positive(m.max_input_tokens)
       }))
@@ -122,19 +129,59 @@ async function request(c: Connection, path: string, headers: Record<string, stri
     if (isAbort(e)) throw e
     throw fail(c, 'network', `${url}: ${reason(e)}`)
   }
-  if (!res.ok) throw fail(c, statusCode(res.status), `HTTP ${res.status}: ${await errorText(res)}`)
+  if (!res.ok) throw fail(c, statusCode(res.status), `HTTP ${res.status}: ${await errorText(c, res)}`)
   return res
 }
 
-/** Server-sent events → the `data` of each event (multi-line data joined with \n). */
+/** Whole body as text, at most `max` bytes. Transport failures become ProviderError; aborts pass through. */
+async function readText(c: Connection, res: Response, max: number): Promise<string> {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return text + decoder.decode()
+      total += value.byteLength
+      if (total > max) throw fail(c, 'badResponse', `body larger than ${max} bytes`)
+      text += decoder.decode(value, { stream: true })
+    }
+  } catch (e) {
+    if (isAbort(e) || e instanceof ProviderError) throw e
+    throw fail(c, 'network', reason(e))
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+}
+
+/**
+ * Server-sent events → the `data` of each event (multi-line data joined with \n).
+ * Total size is capped; the connection is released when the consumer stops (early return, abort, end).
+ */
 async function* sse(c: Connection, res: Response): AsyncGenerator<string> {
   if (!res.body) throw fail(c, 'badResponse', 'empty body')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
   let buffer = ''
   let data: string[] = []
+  let total = 0
   try {
-    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+    for (;;) {
+      const { done, value } = await reader.read()
+      let text: string
+      if (done) {
+        // A final line or event without its newline still counts: the extra \n\n closes it.
+        text = decoder.decode() + '\n\n'
+      } else {
+        total += value.byteLength
+        if (total > STREAM_MAX_BYTES) throw fail(c, 'badResponse', `stream larger than ${STREAM_MAX_BYTES} bytes`)
+        // stream: true keeps a UTF-8 sequence cut between two chunks intact.
+        text = decoder.decode(value, { stream: true })
+      }
       // Split on \n only: a \r\n cut between two chunks then still ends one line, not two.
-      const lines = (buffer + chunk).split('\n')
+      const lines = (buffer + text).split('\n')
       buffer = lines.pop()!
       for (const raw of lines) {
         const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
@@ -146,10 +193,13 @@ async function* sse(c: Connection, res: Response): AsyncGenerator<string> {
         }
         // "event:", "id:", "retry:" and ":" comments carry nothing we need.
       }
+      if (done) return
     }
   } catch (e) {
     if (isAbort(e) || e instanceof ProviderError) throw e
     throw fail(c, 'network', reason(e))
+  } finally {
+    reader.cancel().catch(() => {})
   }
 }
 
@@ -171,8 +221,12 @@ function listed<T extends { id?: unknown }>(c: Connection, text: string): T[] {
 }
 
 /** The provider's own error message when it sent one, else the raw body. */
-async function errorText(res: Response): Promise<string> {
-  const text = await res.text().catch(() => '')
+async function errorText(c: Connection, res: Response): Promise<string> {
+  // An oversized or unreadable error body is dropped: the status text stands in for it.
+  const text = await readText(c, res, ERROR_MAX_BYTES).catch((e: unknown) => {
+    if (isAbort(e)) throw e
+    return ''
+  })
   let message: unknown = text
   try {
     const body = JSON.parse(text)
@@ -183,10 +237,15 @@ async function errorText(res: Response): Promise<string> {
   return (typeof message === 'string' ? message : JSON.stringify(message)) || res.statusText
 }
 
-/** Every error leaves here with the key masked, even if the server echoed it back. Mask first, then cut: a cut key would not match. */
+/**
+ * Every error leaves here with the key redacted, even if the server echoed it back whole, partly, JSON-escaped or URL-encoded.
+ * Cut generously first (bounded work), mask, then cut for real: a key straddling the cut must not leave its first characters behind.
+ */
+const DETAIL_MAX = 300
 function fail(c: Connection, code: ErrorCode, detail: unknown): ProviderError {
   const text = String(detail) // stream error events may carry a non-string message
-  return new ProviderError(code, (c.apiKey ? text.replaceAll(c.apiKey, '***') : text).slice(0, 300))
+  const key = c.apiKey ?? ''
+  return new ProviderError(code, redactKey(text.slice(0, DETAIL_MAX + 6 * key.length), c.apiKey).slice(0, DETAIL_MAX))
 }
 
 const statusCode = (status: number): ErrorCode =>
@@ -195,7 +254,12 @@ const statusCode = (status: number): ErrorCode =>
 const isAbort = (e: unknown) => e instanceof Error && e.name === 'AbortError'
 
 // fetch failures hide the useful part (ECONNREFUSED, ENOTFOUND, timeout) in `cause`.
-const reason = (e: unknown) => (e instanceof Error ? (e.cause instanceof Error ? e.cause.message : e.message) : String(e))
+// localhost tries IPv4 and IPv6: the cause is then an AggregateError with an empty message, so its first error is used.
+const reason = (e: unknown): string => {
+  if (!(e instanceof Error)) return String(e)
+  const cause = e.cause instanceof AggregateError ? e.cause.errors[0] : e.cause
+  return cause instanceof Error && cause.message ? cause.message : e.message
+}
 
 const positive = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined)
 

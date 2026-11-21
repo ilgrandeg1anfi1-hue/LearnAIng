@@ -70,27 +70,52 @@ export const migrations = [
    ALTER TABLE models ADD COLUMN check_error TEXT;`
 ]
 
+/**
+ * Runs `fn` in a write transaction. IMMEDIATE takes the write lock up front, so a second instance waits (busy timeout)
+ * instead of failing halfway. ROLLBACK only if a transaction is still open: SQLite may already have rolled it back
+ * after an error, and a failing ROLLBACK must not hide the original error.
+ */
+function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (e) {
+    if (db.isTransaction) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // Keep the original error below.
+      }
+    }
+    throw e
+  }
+}
+
 /** Applies pending migrations, each in its own transaction together with the version bump. */
 export function migrate(db: DatabaseSync, steps: string[] = migrations): void {
-  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
-  // An older app must not touch a database written by a newer one.
-  if (version > steps.length) throw new Error(`Database version ${version} is newer than this app (${steps.length})`)
-  for (let v = version; v < steps.length; v++) {
-    db.exec('BEGIN')
-    try {
-      db.exec(steps[v])
-      db.exec(`PRAGMA user_version = ${v + 1}`)
-      db.exec('COMMIT')
-    } catch (e) {
-      db.exec('ROLLBACK')
-      throw e
-    }
+  // The version is read inside the write lock: a second instance starting at the same time skips what the first applied.
+  let pending = true
+  while (pending) {
+    pending = transaction(db, () => {
+      const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
+      // An older app must not touch a database written by a newer one.
+      if (version > steps.length) throw new Error(`Database version ${version} is newer than this app (${steps.length})`)
+      if (version === steps.length) return false
+      db.exec(steps[version])
+      db.exec(`PRAGMA user_version = ${version + 1}`)
+      return true
+    })
   }
 }
 
 export function openDb(file: string): DatabaseSync {
-  const db = new DatabaseSync(file) // foreign keys are on by default in node:sqlite
+  // The busy timeout waits for a second app instance's write instead of failing at once with "database is locked".
+  const db = new DatabaseSync(file, { timeout: 5000 })
   try {
+    // Cascades (chat messages, provider keys and models) depend on this; set it explicitly rather than rely on the default.
+    db.exec('PRAGMA foreign_keys = ON')
     migrate(db)
   } catch (e) {
     db.close()
@@ -124,18 +149,13 @@ export function listMessages(db: DatabaseSync, chatId: number): Message[] {
 /** Throws if the chat does not exist (foreign key). Bumps the chat to the top of the list. */
 export function addMessage(db: DatabaseSync, chatId: number, role: Role, content: string): Message {
   const now = Date.now()
-  db.exec('BEGIN')
-  try {
+  return transaction(db, () => {
     const message = db
       .prepare('INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?) RETURNING *')
       .get(chatId, role, content, now) as Message
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    db.exec('COMMIT')
     return message
-  } catch (e) {
-    db.exec('ROLLBACK')
-    throw e
-  }
+  })
 }
 
 export function getSettings(db: DatabaseSync): Record<string, string> {
@@ -202,8 +222,7 @@ export function listModels(db: DatabaseSync): Model[] {
  * known ones keep the user's edits, models no longer listed are removed.
  */
 export function syncModels(db: DatabaseSync, providerId: number, found: Discovered[]): void {
-  db.exec('BEGIN')
-  try {
+  transaction(db, () => {
     db.prepare('DELETE FROM models WHERE provider_id = ? AND name NOT IN (SELECT value FROM json_each(?))').run(
       providerId,
       JSON.stringify(found.map((m) => m.name))
@@ -213,11 +232,7 @@ export function syncModels(db: DatabaseSync, providerId: number, found: Discover
        ON CONFLICT (provider_id, name) DO NOTHING`
     )
     for (const m of found) insert.run(providerId, m.name, m.context ?? null, m.costIn ?? null, m.costOut ?? null, m.json === false ? 0 : 1)
-    db.exec('COMMIT')
-  } catch (e) {
-    db.exec('ROLLBACK')
-    throw e
-  }
+  })
 }
 
 export function updateModel(db: DatabaseSync, id: number, m: ModelMeta): void {

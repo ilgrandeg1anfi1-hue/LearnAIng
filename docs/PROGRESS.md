@@ -5,7 +5,7 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
-**Fase 2 — Provider reali e API key: completata nel codice e verificata con un modello locale reale (Ollama)** (2026-11-20, versione 0.2.0, commit sul branch `verify/store-msix`). **Manca la prova reale con un provider cloud**, che deve fare l'utente con la propria chiave; il tag `v0.2.0-fase2` si crea dopo quella prova. Prossima: **Fase 3 — Documenti**.
+**Fase 2 — Provider reali e API key: completata** (2026-11-21, versione 0.2.0, branch `verify/store-msix`). Verificata con un modello locale (Ollama) e con modelli cloud raggiunti dal gateway locale FREELLMAPI con la chiave dell'utente (non ancora con un endpoint `https` diretto). Verifica di fine fase del 2026-11-21 verde (vedi "Verifica di chiusura Fase 2"). Chiusa con il limite noto (decisione dell'utente del 2026-11-21): endpoint `https` diretto e adapter `anthropic` non provati dal vivo, vedi "Problemi aperti". Tag `v0.2.0-fase2`. Prossima: **Fase 3 — Documenti**.
 
 **Fase 1 — Storage, chat UI, i18n: completata** (tag `v0.1.0-fase1`, 2026-11-20).
 
@@ -24,7 +24,7 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 - Corretto: popup degli elenchi a discesa illeggibili in tema scuro (Windows disegna il popup con i colori di `<option>`, lo sfondo traslucido veniva composto sul bianco). Verificato catturando le sole finestre dell'app con `PrintWindow`, prima e dopo la correzione.
 - Test: 65 unit (adapter contro server HTTP mock: stream, chunk spezzati, errori, timeout, redirect, abort, chiave mascherata; router; migrazioni; validatori; i18n), 8 E2E (+2 saltati senza exe/pacchetto): chiave mai al renderer, alle risposte IPC, ai log o in chiaro su disco; streaming e stop; verifica, modello guasto escluso e passaggio al successivo; regole di Automatico, modello fissato, errori spiegati. Prove per mutazione: senza mascheramento e senza fallback i test falliscono.
 - **Prova reale locale (2026-11-20):** Ollama 0.40.16 installato con winget, `qwen2.5:0.5b`. "Cerca server locali" lo trova, attivazione → verifica "Funziona", Automatico lo sceglie, risposta in streaming, zero errori. Il primo caricamento del modello ha richiesto 46 s: con il limite iniziale di 30 s la verifica falliva, ora il limite è 120 s sugli endpoint loopback.
-- **Prova reale cloud: non ancora superata.** Il primo tentativo dell'utente passava dal suo gateway locale FREELLMAPI (`http://127.0.0.1:31415/v1`, 126 modelli attivi). Gli errori venivano dal gateway (503 senza chiave di piattaforma, 502 per timeout verso i servizi a monte, 429), non dall'app. La chat di prova era fissata su `agnes-3.0-flash`, che falliva. Ora "Verifica modelli attivi" mostra quali modelli funzionano e "Automatico" usa solo quelli.
+- **Prova reale cloud: superata tramite gateway (2026-11-21, riferita dall'utente):** chat con la propria chiave attraverso il gateway locale FREELLMAPI (`http://127.0.0.1:31415/v1`), che inoltra a modelli cloud reali; l'app rispondeva. Così è provato l'adapter `openai-compatible` con modelli cloud. **Non provati:** un endpoint `https` diretto (TLS, regola "chiave solo su https") e l'adapter `anthropic`. Il primo tentativo dell'utente passava dal suo gateway locale FREELLMAPI (`http://127.0.0.1:31415/v1`, 126 modelli attivi). Gli errori venivano dal gateway (503 senza chiave di piattaforma, 502 per timeout verso i servizi a monte, 429), non dall'app. La chat di prova era fissata su `agnes-3.0-flash`, che falliva. Ora "Verifica modelli attivi" mostra quali modelli funzionano e "Automatico" usa solo quelli.
 - Security review di Fase 2: nessun problema alto o medio. Un problema basso (prefisso della chiave visibile se tagliato prima del mascheramento) è stato corretto, con test di regressione.
 
 ## Completato (Fase 1)
@@ -83,11 +83,64 @@ Identità da Partner Center in `signing/store.yml` (non segreti): `ginafi.LearnA
 - Verifica: `lint`, `test` (21), `test:e2e` (4 + 2 saltati), `dist:local`, `dist:store` verdi; screenshot in scuro e chiaro (benvenuto, chat con markdown, hover, rinomina, errore) senza errori in console.
 - Non fatto: barra del titolo personalizzata (`titleBarOverlay`): resta quella di Windows, che segue già il tema.
 
+## Layout responsive (2026-11-20)
+- Cause trovate con `e2e/layout.spec.ts` (finestra a 11 misure, da 1200×800 al minimo; rileva scroll della pagina, elementi fuori schermo o che escono dal genitore, sovrapposizioni, contenuto tagliato o che scorre di lato): (1) sotto 760 px la sidebar senza `min-width: 0` allargava l'unica colonna fino al titolo di chat più lungo (671 px); (2) sotto 760 px la sidebar a `38vh` non scorreva: cronologia ridotta a 0 px, preferenze sopra la conversazione; (3) tabella modelli larga 872 px con un nome reale (`meta-llama/llama-3.3-70b-instruct-turbo:free`) → colonna "Stato" tagliata già a 1200×800; (4) nessuna dimensione minima (la finestra scendeva a 119×0 di contenuto).
+- Correzioni: `min-width: 0` sulla sidebar; nel layout stretto la sidebar scorre per intero; nome del modello che prende lo spazio rimasto con "…"; container query su `.models` (< 42rem) → ogni modello su due righe, etichette via `data-label`; campi del modulo "Aggiungi provider" che si restringono con la colonna; `minWidth: 420`, `minHeight: 430` (esterni, ≈ 408×369 di contenuto a 125%). Design invariato alle dimensioni in cui era già corretto.
+- Il test fallisce sul CSS precedente in 15 combinazioni vista/misura. Nel test la finestra è sempre in primo piano: coperta dalle finestre degli altri E2E paralleli, Chromium la considera nascosta e non ne aggiorna le dimensioni.
+- Il provider mock elenca un quarto modello dal nome lungo, mai attivato dai test.
+- Non toccato: nelle tabelle markdown della chat `overflow-wrap: anywhere` spezza le parole a metà ("Conte|sto") quando le colonne sono strette.
+
+## Chiave API parzialmente esposta negli errori (2026-11-20)
+- Analisi (agente Haiku, sola lettura): `fail()` in `providers.ts`, unico costruttore di `ProviderError`, mascherava solo la chiave intera (`replaceAll`). Un'eco parziale (stile OpenAI `sk-proj-abc1****wxyz`), o la chiave con `"`/`\` resa JSON-escaped da `errorText()`, arrivava alla barra d'errore (`messages:send`, `providers:refresh`), al log stderr di Electron per gli handler IPC rifiutati e a `models.check_error` nel DB (`models:check`, persistente). Esclusi con evidenza: validazione IPC, `setKey`, safeStorage, SQL (solo testo cifrato), stack/cause, redirect, `console.error` dell'avvio.
+- Correzione (agente Haiku, rivista): `redactKey(text, key)` in `security.ts` maschera ogni frammento di ≥ 4 caratteri della chiave, anche nelle forme JSON-escaped e URL-encoded; `fail()` taglia a 300 + 6×lunghezza chiave, maschera, poi taglia a 300. Limiti: frammenti di 1–3 caratteri e codifiche diverse (base64, maiuscole/minuscole) non sono riconosciuti; testo normale che condivide ≥ 4 caratteri con la chiave viene mascherato.
+- Test con chiavi fittizie: 8 unit su `redactKey`, 3 su `providers` (eco parziale, JSON-escaped, taglio a 300); E2E con chiave contenente `"` e `\` e trigger `PARTIAL` del mock: nessun frammento di 6 caratteri in DOM, risposte IPC, log del main e file su disco. Col vecchio `fail()` falliscono 2 unit e l'E2E (barra d'errore con `sk-e2e"SECRE****…41d2`).
+- `e2e/layout.spec.ts`: aggiunto `--disable-backgrounding-occluded-windows`, il solo primo piano non bastava in parallelo (3 suite complete verdi di fila).
+- Non fatto: i `check_error` già salvati prima della correzione non vengono ripuliti; si sovrascrivono rieseguendo "Verifica modelli attivi".
+
+## Ciclo di miglioramento pre-Fase 3 (2026-11-20)
+Cinque agenti Haiku in parallelo (UI/UX, stabilità, performance, sicurezza, codice), file assegnati in esclusiva; correzioni in `index.ts`/`App.tsx` applicate dal coordinatore.
+- Icona: in `npm run dev` la finestra non aveva `icon` (exe impacchettato già corretto, icona incorporata) → `build/icon.png` solo da non impacchettato.
+- `chats:delete` annulla lo stream in corso; `messages:send` non salva se la chat è stata eliminata (prima: token consumati, errore FK).
+- `will-download` bloccato in sessione (DOMPurify lascia passare l'attributo `download`).
+- `openDb`: `timeout: 5000` (busy timeout) per la seconda istanza, con test.
+- `App.tsx`: componente `Prose` memoizzato, il markdown storico non si rielabora a ogni delta/tasto.
+- CSS: azioni della cronologia visibili con `hover: none`.
+- `e2e/layout.spec.ts` instabile (~1 su 3: barra d'errore misurata durante l'animazione d'ingresso) → attende la fine delle animazioni finite; 4 suite complete verdi di fila. `emulateMedia({reducedMotion})` scartato: con Playwright faceva scorrere la pagina (effetto dell'emulazione, nessuna regola CSS lo spiega).
+- Scartato: tabelle markdown con scorrimento orizzontale (il layout test vieta lo scorrimento laterale; resta il problema noto delle parole spezzate).
+- Verifica: lint, 77 unit, E2E 9 + 2 saltati, `dist:local` verdi.
+- **Proposti, non applicati:** throttling `requestAnimationFrame` dei delta (resta O(n²) sulla sola risposta in corso); `Settings.tsx` con `Set` per `checking` e righe memoizzate ("Verifica tutti" su gateway con centinaia di modelli); timeout complessivo dello stream chat (`AbortSignal.any`); limite in byte alle risposte in `providers.ts`; `ROLLBACK` protetto da `db.isTransaction` (da verificare che esista nel Node di Electron 45); `providers:refresh` con elenco vuoto cancella tutti i modelli e sgancia le chat fissate (scelta di prodotto); annuncio screen reader a fine risposta; glifi CSS `✓ ✕ ●` letti dagli screen reader.
+
+## Secondo ciclo di correzioni (2026-11-20)
+Otto agenti Haiku in parallelo, file in esclusiva; i18n, CSS condiviso e documentazione applicati dal coordinatore.
+- Applicati tutti i "Proposti, non applicati" del ciclo precedente: delta della chat a `requestAnimationFrame`; `Settings.tsx` con `Set` e righe memoizzate (`ModelRow`); timeout complessivo di 600 s dello stream (`AbortSignal.any`, il testo parziale resta salvato); limiti in byte (elenco modelli 8 MiB, errori 64 KiB, stream 16 MiB); `ROLLBACK` protetto da `db.isTransaction` in un unico `transaction()`; `providers:refresh` con elenco vuoto non cancella più i modelli; annuncio a fine risposta (`chat.replyDone`); glifi di stato nascosti agli screen reader.
+- Store: `BEGIN IMMEDIATE`, migrazioni che rileggono `user_version` sotto lock (due istanze in avvio), `foreign_keys = ON` esplicito.
+- Main: stream annullato se la finestra viene distrutta o l'app si chiude, `will-frame-navigate` bloccato, promise non gestite catturate.
+- Providers: SSE con ultimo evento senza a capo, stream Anthropic senza `message_stop` = errore, dettaglio di `AggregateError` (localhost).
+- Validatori: chiavi esatte negli oggetti, endpoint con caratteri di controllo/`@`/`?`/`#` rifiutati, IPv4 mappati in IPv6 e ULA/link-local riconosciuti. Router: prezzo sconosciuto dopo i modelli gratuiti.
+- UI: rinomina con Esc annulla davvero, focus restituito dopo invio/elimina/annulla, gara tra aperture di chat, Esc sulla conferma di eliminazione del provider, input numerici validati. CSS: testo secondario e anello di focus a contrasto AA, regole `forced-colors`.
+- Verifica: lint, 90 unit, E2E 9 + 2 saltati, `dist:local` verdi.
+
+## Tempo di avvio (2026-11-20)
+- Misura (2 agenti Haiku, Playwright su `out/`, 5 avvii): UI visibile in ~0,32 s, invariata con 200 chat e 2000 messaggi. Il codice dell'app non è la causa della lentezza.
+- Causa principale: l'exe **portable estrae tutta l'app in `%TEMP%` a ogni avvio** (e Defender scansiona i file estratti). Setup NSIS e pacchetto Store non estraggono nulla.
+- Correzioni: renderer minificato (`build.minify`, JS 763 → 330 KB); solo le lingue Chromium `it` e `en-US` (`electronLanguages`); `react`, `react-dom`, `marked`, `dompurify` spostati in `devDependencies` perché sono già nel bundle di Vite (`app.asar` 12 MB → 1,1 MB). App estratta 369 → 311 MB, exe portable 111,8 → 103,5 MB.
+- Portable con `useZip: true` (deflate per file al posto di LZMA solido): estrazione misurata con 7-Zip a 1 thread 3,0 s → 1,6 s; exe 103 → 146 MB. Il tempo dell'estrattore NSIS reale non è misurato (SAC).
+- Titolo di benvenuto: 12 frasi per lingua in `welcome.title` (una per riga), scelta a caso ogni volta che compare una chat vuota; il test i18n verifica lo stesso numero di righe in IT ed EN.
+- Non fatto: splash del portable durante l'estrazione (`portable.splashImage`, serve una BMP); subset del font Inter (serve uno strumento esterno). Tempo reale dell'exe portable non misurabile qui (Smart App Control).
+
+## Verifica di chiusura Fase 2 (2026-11-21)
+Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modificati + `e2e/layout.spec.ts`), confrontando i criteri del piano con il codice.
+- Criteri del piano: tutti soddisfatti (adapter con SSE e abort, `safeStorage`, impostazioni provider/modelli, scoperta dei server locali, modello scelto a mano, router, test con mock HTTP, chiave assente da IPC e log, chat reale locale e cloud). La scoperta dei server locali resta senza E2E.
+- `npm run lint` verde; `npm test` **90 passati**; `npm run test:e2e` **9 passati, 2 saltati** (portable e Store, servono `PORTABLE_EXE`/`STORE_PACKAGE`); `npm run dist:local` → `dist\learnaing-0.2.0-portable.exe`.
+- `package.json` 0.2.0; le voci `[Non rilasciato]` del `CHANGELOG.md` (redactKey, download, layout, correzioni) sono confluite in `[0.2.0-fase2]`, con la sezione "Limiti noti".
+- Commit di chiusura, verifica ripetuta sul commit, tag `v0.2.0-fase2` (locale, non pushato).
+
 ## Prossimi passi
-- Utente: prova cloud reale (chiave nell'app, "Verifica modelli attivi", chat in Automatico), poi tag `v0.2.0-fase2`.
+- Facoltativo: prova dal vivo con un endpoint `https` diretto (es. OpenRouter, modelli gratuiti) e, se disponibile, con una chiave Anthropic.
 - Fase 3 — Documenti: upload PDF/DOCX/TXT/MD/HTML, parsing, chunking, FTS5, risposte con citazioni `[n]`.
 
 ## Problemi aperti
+- Fase 2, prove dal vivo mancanti: nessun endpoint `https` diretto (TLS, regola "chiave solo su https") e nessuna chiamata reale con l'adapter `anthropic`; la prova cloud è passata dal gateway locale FREELLMAPI su `http://127.0.0.1`.
 - Fase 2, limiti noti: `fetch` di Node non usa il proxy di sistema (reti aziendali con proxy obbligatorio non funzionano); `CHAT_MAX_TOKENS` fisso a 16.384; la cronologia inviata non viene tagliata in base al contesto del modello; la ricerca dei server locali non ha un E2E (solo provata a mano con Ollama); il motivo di una verifica fallita resta nella lingua in cui è stato salvato; un errore temporaneo esclude il modello da Automatico finché non lo si verifica di nuovo.
 - Avvio dell'exe portable vero: **verificato in CI** su Windows Server 2025 (vedi "Verifica exe portable reale in CI"). Restano non verificati Windows 11 client, SmartScreen/Smart App Control e il setup NSIS.
 - Branch `verify/portable-exe` non ancora unito a `main` (anche `ca3c743` e `351db2e` sono su GitHub solo tramite quel branch). Da esso deriva `verify/store-msix` (identità Store, test MSIX), anch'esso non unito.

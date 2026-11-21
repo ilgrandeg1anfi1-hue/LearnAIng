@@ -3,9 +3,12 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import it from '../src/shared/locales/it.json'
 
+/** Never enabled by the tests: a name as long as real gateway ones, for layout checks. */
+const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
+
 /**
- * OpenAI-compatible fake on 127.0.0.1. Lists three models and streams back "**echo**" + the last message.
- * Message triggers: FAIL → 401 that echoes the key back; SLOW → one delta, then waits forever;
+ * OpenAI-compatible fake on 127.0.0.1. Lists four models (the last one only for its long name) and streams back "**echo**" + the last message.
+ * Message triggers: FAIL → 401 that echoes the key back; PARTIAL → 401 that echoes only its prefix and suffix (OpenAI style); SLOW → one delta, then waits forever;
  * SILENT → headers, then nothing; FALLBACK → 503 from mock-big only. mock-broken always fails.
  */
 export async function startMockProvider() {
@@ -13,7 +16,7 @@ export async function startMockProvider() {
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/v1/models') {
       requests.push({ authorization: req.headers.authorization })
-      res.end(JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-big' }, { id: 'mock-broken' }] }))
+      res.end(JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-big' }, { id: 'mock-broken' }, { id: LONG_MODEL }] }))
       return
     }
     let body = ''
@@ -25,6 +28,12 @@ export async function startMockProvider() {
       if (last.includes('FAIL')) {
         res.writeHead(401, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ error: { message: `Incorrect API key provided: ${req.headers.authorization?.slice(7)}` } }))
+        return
+      }
+      if (last.includes('PARTIAL')) {
+        const key = req.headers.authorization?.slice(7) ?? ''
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: `Incorrect API key provided: ${key.slice(0, 12)}****************${key.slice(-4)}` } }))
         return
       }
       if (model === 'mock-broken' || (model === 'mock-big' && last.includes('FALLBACK'))) {

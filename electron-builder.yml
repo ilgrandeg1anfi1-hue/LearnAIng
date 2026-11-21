@@ -13,6 +13,11 @@ electronFuses:
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
   enableCookieEncryption: true
+# The UI is only Italian and English: the other Chromium locales (~47 MB) only slow down the portable exe,
+# which extracts everything to %TEMP% on every start.
+electronLanguages:
+  - it
+  - en-US
 win:
   target:
     - nsis
@@ -21,3 +26,5 @@ nsis:
   artifactName: ${name}-${version}-setup.${ext}
 portable:
   artifactName: ${name}-${version}-portable.${ext}
+  # The portable exe unpacks the whole app on every start: solid LZMA took ~3 s for 311 MB, deflate is far faster.
+  useZip: true

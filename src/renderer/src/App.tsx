@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { Chat, Message, Model, Settings } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { route } from '../../shared/router'
 import { renderMarkdown } from './markdown'
 import SettingsView from './Settings'
 import icon from '../../../build/icon.svg'
+
+// Memoized: every streamed delta or keystroke re-renders App, and re-parsing the whole thread each time made long chats lag.
+const Prose = memo(function Prose({ content }: { content: string }) {
+  return <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }} />
+})
 
 type Prefs = Required<Settings>
 const themes = ['system', 'light', 'dark'] as const
@@ -34,8 +39,17 @@ export default function App() {
   const [modelId, setModelId] = useState<number | null>(null)
   /** Exchange being generated, shown live until both messages are saved. */
   const [pending, setPending] = useState<{ chatId: number; question: string; answer: string } | null>(null)
+  /** Announced to screen readers when a reply completes (not the streaming text, which would be too chatty). */
+  const [announcement, setAnnouncement] = useState('')
   const composer = useRef<HTMLTextAreaElement>(null)
   const end = useRef<HTMLDivElement>(null)
+  /** Deltas received since the last frame, flushed to `pending` at most once per frame. */
+  const deltas = useRef<{ chatId: number; text: string } | null>(null)
+  const frame = useRef(0)
+  /** Sequence of the latest openChat call: a slower earlier load must not overwrite the thread. */
+  const openSeq = useRef(0)
+  /** Set when Enter/Escape already closed the rename input, so the blur that follows does not save again. */
+  const ignoreBlur = useRef(false)
 
   const fail = (e: unknown) => setError(errorText(e))
 
@@ -51,10 +65,26 @@ export default function App() {
     if (!settingsOpen) window.api.listModels().then(setModels, (e: unknown) => setError(errorText(e)))
   }, [settingsOpen])
 
-  useEffect(
-    () => window.api.onDelta((chatId, text) => setPending((p) => (p?.chatId === chatId ? { ...p, answer: p.answer + text } : p))),
-    []
-  )
+  // Buffered per frame: one state update per token made long replies lag. Pending text left when a send ends is dropped with the pending state.
+  useEffect(() => {
+    const flush = () => {
+      frame.current = 0
+      const d = deltas.current
+      deltas.current = null
+      if (d) setPending((p) => (p?.chatId === d.chatId ? { ...p, answer: p.answer + d.text } : p))
+    }
+    const off = window.api.onDelta((chatId, text) => {
+      const d = deltas.current
+      deltas.current = d?.chatId === chatId ? { chatId, text: d.text + text } : { chatId, text }
+      if (!frame.current) frame.current = requestAnimationFrame(flush)
+    })
+    return () => {
+      off()
+      cancelAnimationFrame(frame.current)
+      frame.current = 0
+      deltas.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (prefs) document.documentElement.lang = prefs.language
@@ -73,16 +103,28 @@ export default function App() {
   const ready = enabled.find((m) => m.id === modelId) ?? auto
   const live = pending?.chatId === currentId ? pending : null
 
+  /** Puts focus back on a row button once its inline control has closed (after the rerender, hence rAF). */
+  function focusRowButton(id: number, action: 'rename' | 'delete') {
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-chat="${id}"][data-action="${action}"]`)?.focus())
+  }
+
+  function cancelDelete(id: number) {
+    setDeleting(null)
+    focusRowButton(id, 'delete')
+  }
+
   async function openChat(id: number | null) {
+    const seq = ++openSeq.current
     setEditing(null)
     setDeleting(null)
     setSettingsOpen(false)
     setCurrentId(id)
     setModelId(chats.find((c) => c.id === id)?.model_id ?? null)
     try {
-      setMessages(id === null ? [] : await window.api.listMessages(id))
+      const list = id === null ? [] : await window.api.listMessages(id)
+      if (seq === openSeq.current) setMessages(list)
     } catch (e) {
-      fail(e)
+      if (seq === openSeq.current) fail(e)
     }
     composer.current?.focus()
   }
@@ -101,8 +143,11 @@ export default function App() {
       }
       setPending({ chatId: id, question: text, answer: '' })
       const pair = await window.api.sendMessage(id, text)
-      if (pair) setMessages((m) => [...m, ...pair])
-      else setDraft((d) => d || text) // stopped before any text: nothing was saved
+      if (pair) {
+        setMessages((m) => [...m, ...pair])
+        setAnnouncement(t('chat.replyDone'))
+        setTimeout(() => setAnnouncement(''), 2000) // cleared so the next completion is announced again
+      } else setDraft((d) => d || text) // stopped before any text: nothing was saved
       setPending(null)
     } catch (e) {
       setPending(null)
@@ -110,6 +155,8 @@ export default function App() {
       fail(e)
     } finally {
       setSending(false)
+      // The submit button was swapped for the stop button, which took the focus with it.
+      if (document.activeElement === document.body) composer.current?.focus()
       window.api.listChats().then(setChats, fail)
       window.api.listModels().then(setModels, fail) // the reply updated the model's check
     }
@@ -150,6 +197,7 @@ export default function App() {
     try {
       await window.api.deleteChat(chat.id)
       if (chat.id === currentId) await openChat(null)
+      else document.querySelector<HTMLButtonElement>('.new-chat')?.focus() // the deleted row's button is gone
       setChats(await window.api.listChats())
     } catch (e) {
       fail(e)
@@ -173,8 +221,12 @@ export default function App() {
   }
 
   function onRenameKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== 'Enter' && e.key !== 'Escape') return
+    const id = editing?.id
+    ignoreBlur.current = true
     if (e.key === 'Enter') void saveRename()
-    if (e.key === 'Escape') setEditing(null)
+    else setEditing(null) // Escape cancels: the title is not saved
+    if (id !== undefined) focusRowButton(id, 'rename')
   }
 
   return (
@@ -199,12 +251,12 @@ export default function App() {
                     className="confirm-delete"
                     role="group"
                     aria-label={`${t('chat.deleteAsk')} ${c.title}`}
-                    onKeyDown={(e) => e.key === 'Escape' && setDeleting(null)}
+                    onKeyDown={(e) => e.key === 'Escape' && cancelDelete(c.id)}
                   >
                     <p className="title">{c.title}</p>
                     <p>{t('chat.deleteAsk')}</p>
                     <div>
-                      <button autoFocus onClick={() => setDeleting(null)}>
+                      <button autoFocus onClick={() => cancelDelete(c.id)}>
                         {t('common.cancel')}
                       </button>
                       <button className="destructive" onClick={() => remove(c)} disabled={sending}>
@@ -220,7 +272,9 @@ export default function App() {
                     autoFocus
                     onChange={(e) => setEditing({ id: c.id, title: e.target.value })}
                     onKeyDown={onRenameKey}
-                    onBlur={saveRename}
+                    onBlur={() => {
+                      if (!ignoreBlur.current) void saveRename()
+                    }}
                   />
                 ) : (
                   <>
@@ -234,14 +288,21 @@ export default function App() {
                     </button>
                     <button
                       className="icon"
+                      data-chat={c.id}
+                      data-action="rename"
                       aria-label={t('chat.rename')}
                       title={t('chat.rename')}
-                      onClick={() => setEditing({ id: c.id, title: c.title })}
+                      onClick={() => {
+                        ignoreBlur.current = false
+                        setEditing({ id: c.id, title: c.title })
+                      }}
                     >
                       <PencilIcon />
                     </button>
                     <button
                       className="icon"
+                      data-chat={c.id}
+                      data-action="delete"
                       aria-label={t('chat.delete')}
                       title={t('chat.delete')}
                       onClick={() => {
@@ -305,14 +366,13 @@ export default function App() {
           <SettingsView t={t} onClose={() => setSettingsOpen(false)} onError={fail} />
         ) : (
           <>
+            <p className="sr-only" aria-live="polite">
+              {announcement}
+            </p>
             <section className="thread" aria-label={t('chat.messages')}>
               <div className="column">
                 {messages.length === 0 && !live ? (
-                  <div className="welcome">
-                    <img src={icon} alt="" />
-                    <h1>{t('welcome.title')}</h1>
-                    <p>{t('welcome.subtitle')}</p>
-                  </div>
+                  <Welcome key={currentId ?? 'new'} titles={t('welcome.title')} subtitle={t('welcome.subtitle')} />
                 ) : (
                   messages.map((m) =>
                     m.role === 'user' ? (
@@ -323,7 +383,7 @@ export default function App() {
                     ) : (
                       <article key={m.id} className="message assistant">
                         <h2 className="sr-only">{t('role.assistant')}</h2>
-                        <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
+                        <Prose content={m.content} />
                       </article>
                     )
                   )
@@ -337,7 +397,7 @@ export default function App() {
                     <article className="message assistant" aria-busy="true">
                       <h2 className="sr-only">{t('role.assistant')}</h2>
                       {live.answer ? (
-                        <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(live.answer) }} />
+                        <Prose content={live.answer} />
                       ) : (
                         <p className="typing" aria-hidden="true">
                           <span />
@@ -417,6 +477,20 @@ export default function App() {
         )}
       </main>
     </>
+  )
+}
+
+/** A different greeting each time the empty chat appears; `titles` holds one per line. */
+function Welcome({ titles, subtitle }: { titles: string; subtitle: string }) {
+  // A position, not a string: switching language keeps the same greeting.
+  const [pick] = useState(Math.random)
+  const all = titles.split('\n')
+  return (
+    <div className="welcome">
+      <img src={icon} alt="" />
+      <h1>{all[Math.floor(pick * all.length)]}</h1>
+      <p>{subtitle}</p>
+    </div>
   )
 }
 

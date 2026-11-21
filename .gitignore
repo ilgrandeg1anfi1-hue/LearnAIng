@@ -12,3 +12,7 @@ playwright-report/
 *.db
 *.learnaing
 data/
+# signing keys and certificates
+*.pfx
+*.p12
+*.pvk

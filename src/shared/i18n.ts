@@ -9,5 +9,6 @@ export type Key = keyof typeof it
 
 /** Text for `key` in `lang`, with `{name}` placeholders filled from `vars`. */
 export function translate(lang: Lang, key: Key, vars: Record<string, string> = {}): string {
-  return dictionaries[lang][key].replace(/\{(\w+)\}/g, (match, name: string) => vars[name] ?? match)
+  // Object.hasOwn: a placeholder named like an Object.prototype member must stay as written.
+  return dictionaries[lang][key].replace(/\{(\w+)\}/g, (match, name: string) => (Object.hasOwn(vars, name) ? vars[name] : match))
 }
