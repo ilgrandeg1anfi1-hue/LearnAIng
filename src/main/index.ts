@@ -7,9 +7,10 @@ import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
 import { presets } from '../shared/presets'
 import { ranked } from '../shared/router'
-import { DOC_EXTENSIONS, DocError, excerptsPrompt, ftsQuery, MAX_FILE_BYTES, toChunks } from './docs'
+import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
-import { connect, ProviderError, type Connection, type ErrorCode, type Kind } from './providers'
+import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
+import { retrieve } from './retrieval'
 import { runParse } from './worker-run'
 import {
   isApiKey,
@@ -43,7 +44,6 @@ import {
   listProviders,
   openDb,
   renameChat,
-  searchChunks,
   setChatModel,
   setModelCheck,
   setProviderKey,
@@ -73,6 +73,9 @@ const CHECK_MAX_TOKENS = 1_024
 const MAX_FILES = 20
 const PARSE_TIMEOUT_MS = 120_000
 const EXCERPTS = 6
+// The keyword rewrite for document search is a short extra call: its own cap and limit, so a slow model cannot stall the answer.
+const REWRITE_MAX_TOKENS = 100
+const REWRITE_TIMEOUT_S = 15
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -256,21 +259,32 @@ app.whenReady().then(() => {
       const candidates = pinned ? [pinned] : ranked(enabled, 'chat').slice(0, AUTO_ATTEMPTS)
       if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
 
-      // The chat's documents: the best chunks for this question go first as numbered, fenced excerpts.
-      const excerpts = searchChunks(db, id, ftsQuery(content as string), EXCERPTS).map(({ document, page, text }) => ({ document, page, text }))
-      const history = [
-        ...(excerpts.length ? [{ role: 'system' as const, content: excerptsPrompt(excerpts) }] : []),
-        ...listMessages(db, id).map(({ role, content }) => ({ role, content })),
-        { role: 'user' as const, content: content as string }
-      ]
-      // Stop (Interrompi, chat deleted) and the overall timeout both end the stream through one signal.
+      const saved = listMessages(db, id)
+      // Stop (Interrompi, chat deleted) and the overall timeout both end the stream through one signal, retrieval included.
       const controller = new AbortController()
       const timeout = AbortSignal.timeout(CHAT_TIMEOUT_S * 1000)
       const signal = AbortSignal.any([controller.signal, timeout])
       const wc = sender as WebContents
       running.set(id, controller)
       let reply = ''
+      let excerpts: Excerpt[] = []
       try {
+        const rewrite = async (messages: ChatMessage[]) => {
+          const [model] = candidates
+          const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
+          const rewriteSignal = AbortSignal.any([signal, AbortSignal.timeout(REWRITE_TIMEOUT_S * 1000)])
+          let keywords = ''
+          for await (const delta of p.stream(messages, { model: model.name, maxTokens: REWRITE_MAX_TOKENS, signal: rewriteSignal })) keywords += delta
+          return keywords
+        }
+        // The chat's documents: the best chunks for this question go first as numbered, fenced excerpts.
+        const hits = await retrieve(db, id, content as string, saved, rewrite, EXCERPTS)
+        excerpts = hits.map(({ document, page, text }) => ({ document, page, text }))
+        const history = [
+          ...(excerpts.length ? [{ role: 'system' as const, content: excerptsPrompt(excerpts) }] : []),
+          ...saved.map(({ role, content }) => ({ role, content })),
+          { role: 'user' as const, content: content as string }
+        ]
         for (const [i, model] of candidates.entries()) {
           let empty = false
           try {
