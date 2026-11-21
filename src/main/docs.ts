@@ -2,6 +2,7 @@
 // File contents are untrusted: every failure becomes a DocError the UI can explain, never a crash.
 import { createRequire } from 'node:module'
 import { dirname, extname } from 'node:path'
+import { stems } from './stem'
 
 export const DOC_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'html', 'htm'] as const
 export const MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -95,23 +96,28 @@ const STOPWORDS = new Set(
 )
 
 /**
- * User text → FTS5 query: every word OR'ed, longer words as prefixes so plurals and other endings match too
- * ("batteria" also finds "batterie"). Only letters and digits reach FTS5, inside quotes: no query syntax from the user.
- * CJK text is searched by character pairs (see indexText), with no word segmentation.
- * shortcut: crude suffix stripping instead of a stemmer; synonyms only as good as the model's keyword rewrite (retrieval.ts), which costs one extra model call per message in chats with documents. Revisit if recall falls short (a real stemmer, or a new ADR before any embeddings).
+ * User text → FTS5 query: every word OR'ed, searched by its Snowball stems as prefixes, so other endings and the
+ * -zione/-tto family match too ("batteria" finds "batterie", "eruzione" finds "eruttato"; see stem.ts). Words with no
+ * stem of 4+ letters are searched as they are. Only letters and digits reach FTS5, inside quotes: no query syntax from the user.
+ * CJK text is cut into words by Intl.Segmenter, each word a phrase of its characters (see cjkPhrase and indexText).
+ * shortcut: synonyms only as good as the model's keyword rewrite (retrieval.ts), which costs one extra model call per message in chats with documents. Revisit if recall falls short (a new ADR before any embeddings).
  */
 export function ftsQuery(text: string): string {
   const lower = text.toLowerCase()
   const all = [...new Set(lower.replace(CJK_RUN, ' ').match(/[\p{L}\p{N}]+/gu) ?? [])]
   // Function and question words match nearly every chunk and push the right one down; kept if they are all there is.
   const content = all.filter((w) => !STOPWORDS.has(w))
-  const words = (content.length ? content : all).map((w) => (w.length > 4 ? `"${w.slice(0, Math.max(4, w.length - 2))}"*` : `"${w}"`))
-  // CJK runs → overlapping character pairs, each a phrase of two adjacent one-character tokens (see indexText).
-  const pairs = (lower.match(CJK_RUN) ?? []).flatMap((run) => {
-    const chars = [...run]
-    return chars.length === 1 ? chars : chars.slice(1).map((c, i) => `${chars[i]} ${c}`)
+  const words = (content.length ? content : all).flatMap((w) => {
+    const roots = stems(w).filter((r) => r.length >= 4)
+    // A root extending another one adds nothing to a prefix search.
+    const kept = roots.filter((r) => !roots.some((o) => o !== r && r.startsWith(o)))
+    return kept.length ? kept.map((r) => `"${r}"*`) : [`"${w}"`]
   })
-  return [...new Set([...words, ...pairs.map((p) => `"${p}"`)])].slice(0, 32).join(' OR ')
+  // CJK runs → words from the segmenter, each a phrase of its one-character tokens (see cjkPhrase).
+  const cjk = (lower.match(CJK_RUN) ?? []).flatMap((run) =>
+    [...WORD_SEGMENTER.segment(run)].filter((s) => s.isWordLike).map((s) => cjkPhrase(s.segment))
+  )
+  return [...new Set([...words, ...cjk])].slice(0, 32).join(' OR ')
 }
 
 // Chinese, Japanese and Korean are written without spaces between words: unicode61 would make a whole sentence one token.
@@ -119,8 +125,23 @@ export function ftsQuery(text: string): string {
 const CJK_CHAR = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u30fc]'
 const CJK_RUN = new RegExp(`${CJK_CHAR}+`, 'gu')
 
-/** What the FTS index sees for a chunk: every CJK character a token of its own, the rest unchanged. */
+/** What the FTS index sees for a chunk: every CJK character a token of its own, the rest unchanged. Queries match words of these tokens. */
 export const indexText = (text: string): string => text.replace(new RegExp(CJK_CHAR, 'gu'), ' $& ')
+
+// Chinese and Japanese: ICU's dictionary finds the words (the same for any locale given).
+const WORD_SEGMENTER = new Intl.Segmenter('ja', { granularity: 'word' })
+
+// shortcut: particle list instead of a Korean morphological analyser; verb endings are not stripped. Revisit if Korean recall falls short.
+// Longest first: the first match is stripped.
+const KOREAN_PARTICLES = ['에서부터', '으로부터', '에게서', '에서', '에게', '으로', '부터', '까지', '처럼', '보다', '하고', '은', '는', '이', '가', '을', '를', '의', '에', '로', '와', '과', '도', '만']
+
+/** One CJK word → FTS5 phrase over its characters (matching indexText); a Korean word loses one trailing particle. */
+function cjkPhrase(word: string): string {
+  if (!/^\p{Script=Hangul}+$/u.test(word)) return `"${[...word].join(' ')}"`
+  const particle = KOREAN_PARTICLES.find((p) => word.endsWith(p) && word.length - p.length >= 2)
+  const stem = particle ? word.slice(0, -particle.length) : word
+  return `"${[...stem].join(' ')}"`
+}
 
 export async function parse(name: string, data: Uint8Array): Promise<Parsed> {
   const kind = extensionOf(name)

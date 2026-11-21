@@ -93,7 +93,7 @@ test('documents are indexed per chat and answers cite the right passage', async 
   expect(rewrites).toHaveLength(1)
   expect(rewrites[0].user).toContain('<conversation>')
 
-  // CJK text has no spaces between words: it is still found, by character pairs.
+  // CJK text has no spaces between words: it is still found, by the words Intl.Segmenter cuts (日本語 / について).
   await ask(win, '日本語について')
   expect(mock.requests.at(-1)?.system).toMatch(/<excerpt n="1" document="ja\.pdf" page="1">\n日本語/)
 

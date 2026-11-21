@@ -1,6 +1,6 @@
 # 010 — Ricerca nei documenti: contesto, sinonimi, worker, CJK
 
-**Stato:** accettata (2026-11-21). Aggiorna l'ADR 009 nei quattro limiti noti che quella lasciava aperti.
+**Stato:** accettata (2026-11-21). Aggiorna l'ADR 009 nei quattro limiti noti che quella lasciava aperti. Stemming e CJK aggiornati dall'ADR 011.
 
 **Contesto.** Con l'ADR 009 la ricerca usava solo l'ultimo messaggio (le domande di seguito tipo "e il secondo?" non trovavano nulla), era solo lessicale (niente sinonimi né parafrasi), il parsing girava nel main process (un file enorme bloccava l'IPC) e i PDF con font CJK basati su CMap predefinite non davano testo. L'ADR 003 esclude embeddings e vector DB.
 

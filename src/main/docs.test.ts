@@ -100,9 +100,28 @@ describe('chunk', () => {
 
 describe('ftsQuery', () => {
   it('lets no FTS5 syntax through', () => {
-    expect(ftsQuery('Le batterie "al" litio? NEAR(a b) OR *')).toBe('"batter"* OR "liti"* OR "near" OR "b"')
-    expect(ftsQuery('Che cosa?')).toBe('"che" OR "cosa"') // only stopwords: better than no search
+    expect(ftsQuery('Le batterie "al" litio? NEAR(a b) OR *')).toBe('"batter"* OR "litio"* OR "near"* OR "b"')
+    expect(ftsQuery('Che cosa?')).toBe('"che" OR "cosa"*') // only stopwords: better than no search
     expect(ftsQuery('?!')).toBe('')
+  })
+})
+
+describe('ftsQuery CJK', () => {
+  it('cuts Chinese into words, each a phrase of its characters', () => {
+    expect(ftsQuery('东京大学的温度是多少')).toBe('"东 京" OR "大 学" OR "的" OR "温 度" OR "是" OR "多 少"')
+  })
+
+  it('cuts Japanese into words', () => {
+    expect(ftsQuery('東京都の天気は晴れです')).toBe('"東 京" OR "都" OR "の" OR "天 気" OR "は" OR "晴 れ" OR "で す"')
+  })
+
+  it('strips one Korean particle', () => {
+    expect(ftsQuery('한국어는 서울에서')).toBe('"한 국 어" OR "서 울"')
+    expect(ftsQuery('높이')).toBe('"높 이"') // a one-character stem keeps its particle
+  })
+
+  it('mixes Latin words and CJK words', () => {
+    expect(ftsQuery('Merlotti 温度是多少')).toBe('"merlott"* OR "merlozion"* OR "温 度" OR "是" OR "多 少"')
   })
 })
 
@@ -202,6 +221,37 @@ describe('retrieval', () => {
     expect(top('東京駅は何時に開きますか')).toContain('午前五時')
     expect(top('배터리 충전 횟수')).toContain('천 번')
     expect(top('산장 높이')).toContain('미터')
+  })
+
+  it('finds words that share a root but not an ending', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    const chat = createChat(db, 'radici')
+    const text = 'Il vulcano ha eruttato cenere per tre giorni.\n\nLe batterie al litio durano mille cicli.\n\nLa protezione civile ha chiuso la strada.'
+    addDocument(db, chat.id, { name: 'it.txt', kind: 'txt', size: text.length, pages: null }, toChunks({ kind: 'txt', pages: null, parts: [{ page: null, text }] }))
+    const top = (q: string) => searchChunks(db, chat.id, ftsQuery(q), 1)[0]?.text
+    expect(top('eruzione')).toContain('eruttato')
+    expect(top('protetto')).toContain('protezione')
+    expect(top('batteria')).toContain('batterie')
+    expect(top('consigliare')).toBeUndefined() // a root nowhere in the text finds nothing
+  })
+
+  it('finds a Chinese word inside a longer compound', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    const chat = createChat(db, '复合词')
+    const text = '东京大学位于文京区。\n\n温室的夜间温度不得低于十二度。'
+    addDocument(db, chat.id, { name: 'zh.txt', kind: 'txt', size: text.length, pages: null }, toChunks({ kind: 'txt', pages: null, parts: [{ page: null, text }] }))
+    expect(searchChunks(db, chat.id, ftsQuery('大学'), 1)[0]?.text).toContain('东京大学')
+  })
+
+  it('finds a Korean word whose particle differs in the passage', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    const chat = createChat(db, '조사')
+    const text = '서울의 날씨는 맑습니다.\n\n부산 바다는 넓습니다.'
+    addDocument(db, chat.id, { name: 'ko.txt', kind: 'txt', size: text.length, pages: null }, toChunks({ kind: 'txt', pages: null, parts: [{ page: null, text }] }))
+    expect(searchChunks(db, chat.id, ftsQuery('서울에서'), 1)[0]?.text).toContain('서울의')
   })
 
   it('reindexes documents uploaded before CJK search existed', () => {

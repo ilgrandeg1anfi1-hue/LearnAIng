@@ -2,6 +2,13 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
+## [0.3.2] - 2026-11-21
+### Aggiunto
+- Stemming nella ricerca dei documenti: stemmer Snowball italiano e inglese al posto del taglio delle ultime lettere, più la famiglia -zione/-tto («eruzione» trova «eruttato», «protetto» trova «protezione») (ADR 011).
+
+### Modificato
+- Ricerca in cinese e giapponese per parole (segmentazione ICU con `Intl.Segmenter`) invece che a coppie di caratteri; in coreano viene tolta la particella finale («서울에서» trova «서울의»). Nessuna migrazione: cambia solo la query.
+
 ## [0.3.1] - 2026-11-21
 ### Aggiunto
 - Domande di seguito ("e il secondo?") e sinonimi: prima di cercare, il modello riscrive la domanda in parole chiave usando la conversazione; la ricerca letterale e quella riscritta vengono fuse. Se la riscrittura fallisce si usa anche la domanda precedente. Solo nelle chat con documenti, una chiamata breve in più (ADR 010).
