@@ -1,6 +1,8 @@
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   isApiKey,
+  isDevToolsOrReloadKey,
   isEndpoint,
   isExternalUrl,
   isId,
@@ -14,6 +16,7 @@ import {
   KEY_FRAGMENT_MIN,
   keyAllowed,
   needsConfirmation,
+  portableLauncherDir,
   redactKey
 } from './security'
 
@@ -187,6 +190,41 @@ describe('endpoint checks', () => {
     for (const u of ['https://api.openai.com/v1/', 'http://api.openai.com/v1', 'https://api.openai.com.evil.example/v1', 'https://example.com/v1', 'http://192.168.1.5:8080', 'http://[fe80::1]:8080']) {
       expect(needsConfirmation(u, presets), u).toBe(true)
     }
+  })
+})
+
+describe('portableLauncherDir', () => {
+  const folder = resolve('LearnAIng-portable')
+  const exe = join(folder, 'LearnAIng.exe')
+  const exists = (p: string) => p === exe
+
+  it('accepts the folder the portable launcher announces, when its exe is in it', () => {
+    expect(portableLauncherDir(folder, exe, exists)).toBe(folder)
+  })
+  it('ignores PORTABLE_EXECUTABLE_DIR alone, an exe elsewhere or a missing exe', () => {
+    expect(portableLauncherDir(folder, undefined, exists)).toBeUndefined()
+    expect(portableLauncherDir(undefined, exe, exists)).toBeUndefined()
+    expect(portableLauncherDir(folder, resolve('other', 'LearnAIng.exe'), () => true)).toBeUndefined()
+    expect(portableLauncherDir(folder, exe, () => false)).toBeUndefined()
+  })
+  it('compares the folder case-insensitively, as Windows does', () => {
+    expect(portableLauncherDir(folder.toUpperCase(), exe, exists)).toBeDefined()
+  })
+})
+
+describe('isDevToolsOrReloadKey', () => {
+  it('blocks F12, F5, Ctrl+R and Ctrl+Shift+I/J/C', () => {
+    expect(isDevToolsOrReloadKey('F12', false, false)).toBe(true)
+    expect(isDevToolsOrReloadKey('F5', false, false)).toBe(true)
+    expect(isDevToolsOrReloadKey('r', true, false)).toBe(true)
+    expect(isDevToolsOrReloadKey('R', true, true)).toBe(true)
+    for (const k of ['I', 'J', 'C']) expect(isDevToolsOrReloadKey(k, true, true)).toBe(true)
+  })
+  it('leaves copy, paste and plain letters alone', () => {
+    expect(isDevToolsOrReloadKey('c', true, false)).toBe(false)
+    expect(isDevToolsOrReloadKey('v', true, false)).toBe(false)
+    expect(isDevToolsOrReloadKey('i', false, true)).toBe(false)
+    expect(isDevToolsOrReloadKey('r', false, false)).toBe(false)
   })
 })
 

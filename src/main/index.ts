@@ -1,5 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from 'electron'
-import { mkdirSync } from 'node:fs'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell, type WebContents } from 'electron'
+import { existsSync, mkdirSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -17,6 +17,7 @@ import { fetchPage, readable } from './web'
 import { runParse } from './worker-run'
 import {
   isApiKey,
+  isDevToolsOrReloadKey,
   isExternalUrl,
   isId,
   isLinkLocal,
@@ -30,6 +31,7 @@ import {
   keyAllowed,
   needsConfirmation,
   type ModelMeta,
+  portableLauncherDir,
   type ProviderInput,
   type SearchInput,
   type Settings
@@ -97,8 +99,8 @@ const RESEARCH_MAX_TOKENS: Partial<Record<Phase, number>> = { plan: 2_048, extra
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 const rendererUrl = devUrl ?? pathToFileURL(join(__dirname, '../renderer/index.html')).href
 
-// Portable exe: all data next to it. Unpackaged runs (dev, E2E) may use a scratch dir.
-const portableDir = process.env.PORTABLE_EXECUTABLE_DIR
+// Portable exe: all data next to it (only when the portable launcher started us). Unpackaged runs (dev, E2E) may use a scratch dir.
+const portableDir = portableLauncherDir(process.env.PORTABLE_EXECUTABLE_DIR, process.env.PORTABLE_EXECUTABLE_FILE, existsSync)
 const dataDir = portableDir ? join(portableDir, 'LearnAIng-data') : !app.isPackaged ? process.env.LEARNAING_DATA_DIR : undefined
 let dataDirError: unknown // e.g. portable exe in a read-only folder; reported once ready (dialog + locale)
 if (dataDir) {
@@ -109,6 +111,15 @@ if (dataDir) {
     dataDirError = e
   }
 }
+
+// The lock is keyed by userData, so it comes after setPath: instances with different data folders (E2E) run side by side.
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) app.quit()
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0]
+  if (win?.isMinimized()) win.restore()
+  win?.focus()
+})
 
 let db: DatabaseSync
 
@@ -255,15 +266,17 @@ const running = new Map<number, AbortController>()
 
 async function confirmOpenExternal(url: string): Promise<void> {
   if (!isExternalUrl(url)) return
+  // Show and open the same normalised form: punycode for IDN, control characters gone.
+  const { hostname, href } = new URL(url)
   const { response } = await dialog.showMessageBox({
     type: 'question',
     buttons: [t('common.cancel'), t('link.open')],
     defaultId: 0,
     cancelId: 0,
-    message: t('link.confirm'),
-    detail: url
+    message: `${t('link.confirm')}\n${hostname}`,
+    detail: href
   })
-  if (response === 1) await shell.openExternal(url)
+  if (response === 1) await shell.openExternal(href)
 }
 
 // Applies to every webContents, including any created later.
@@ -276,6 +289,13 @@ app.on('web-contents-created', (_event, contents) => {
     confirmOpenExternal(url).catch((e) => console.error(e))
     return { action: 'deny' }
   })
+  // The default menu (removed in whenReady) had these; a packaged build must not offer them.
+  if (app.isPackaged) {
+    contents.on('devtools-opened', () => contents.closeDevTools())
+    contents.on('before-input-event', (e, input) => {
+      if (isDevToolsOrReloadKey(input.key, input.control, input.shift)) e.preventDefault()
+    })
+  }
 })
 
 function createWindow(): void {
@@ -306,6 +326,8 @@ app.on('before-quit', () => {
 })
 
 app.whenReady().then(() => {
+  if (!gotLock) return // second instance: quitting, must not open the database
+  Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
   // The app downloads nothing: a `download` link in model output must not save files behind the link confirmation.
