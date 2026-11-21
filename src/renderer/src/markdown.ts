@@ -1,6 +1,10 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { CITATION } from '../../shared/citations'
+import { stripThinking } from '../../shared/reply'
+import { mathExtension } from './math'
+
+marked.use(mathExtension)
 
 // Links leave the app only via window.open → main's handler (http(s) only, after confirmation).
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
@@ -17,7 +21,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
  */
 export function renderMarkdown(text: string, cited: { n: number; source: string }[] = [], label = '{n}'): string {
   // No forms or ids/names/classes from the content: they could mimic the app's own controls (UI redress).
-  const html = DOMPurify.sanitize(marked.parse(text, { async: false }), {
+  const html = DOMPurify.sanitize(marked.parse(stripThinking(text), { async: false }), {
     FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'button'],
     // The app's own data attributes too: a fake data-message could point a citation at another message's evidence.
     FORBID_ATTR: ['id', 'name', 'class', 'data-message', 'data-cite', 'data-source'],
@@ -27,7 +31,7 @@ export function renderMarkdown(text: string, cited: { n: number; source: string 
   root.innerHTML = html // already sanitized; a template's content is inert
   const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_TEXT)
   const nodes: Text[] = []
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest('code, pre, a')) nodes.push(n as Text)
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest('code, pre, a, math')) nodes.push(n as Text)
   for (const node of nodes) {
     const parts = node.data.split(new RegExp(CITATION.source))
     if (parts.length === 1) continue

@@ -11,8 +11,13 @@ export type Chat = { id: number; title: string; created_at: number; updated_at: 
 export type Role = 'user' | 'assistant'
 /** An excerpt an answer cited as [n], copied when the answer was saved: it survives the document's deletion. */
 export type Citation = Excerpt & { n: number }
+/**
+ * How an answer was made, shown under it: `model` = the model(s) that wrote it; `fallback_from` = Automatic's first choice
+ * when it failed and another model answered; `truncated` = cut off at the token limit. Null/false on user messages.
+ */
+export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean }
 /** `sources`: the web pages a research report was written from, [n] = sources[n - 1]; empty for chat answers. */
-export type Message = { id: number; chat_id: number; role: Role; content: string; created_at: number; citations: Citation[]; sources: Source[] }
+export type Message = Reply & { id: number; chat_id: number; role: Role; content: string; created_at: number; citations: Citation[]; sources: Source[] }
 /** The configured web search engine: whether a key exists, never the key. */
 export type SearchEngine = { kind: SearchKind; base_url: string; has_key: boolean }
 /** An uploaded file of one chat; its text lives in `chunks`. `pages` only for PDFs. */
@@ -145,7 +150,11 @@ export const migrations = [
      PRIMARY KEY (message_id, n)
    );`,
   // 7: no schema change. openDb VACUUMs once when it upgrades to this version (see VACUUM_VERSION).
-  '-- no schema change: VACUUM on upgrade, see openDb'
+  '-- no schema change: VACUUM on upgrade, see openDb',
+  // 8: which model wrote each answer, and whether it was a fallback or cut off (ADR 013).
+  `ALTER TABLE messages ADD COLUMN model TEXT;
+   ALTER TABLE messages ADD COLUMN fallback_from TEXT;
+   ALTER TABLE messages ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -239,7 +248,7 @@ export function deleteChat(db: DatabaseSync, id: number): void {
 }
 
 export function listMessages(db: DatabaseSync, chatId: number): Message[] {
-  const messages = db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id').all(chatId) as Omit<Message, 'citations' | 'sources'>[]
+  const messages = db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id').all(chatId) as Row[]
   const citations = db
     .prepare('SELECT c.* FROM citations c JOIN messages m ON m.id = c.message_id WHERE m.chat_id = ? ORDER BY c.message_id, c.n')
     .all(chatId) as (Citation & { message_id: number })[]
@@ -248,24 +257,35 @@ export function listMessages(db: DatabaseSync, chatId: number): Message[] {
     .all(chatId) as (Source & { message_id: number })[]
   return messages.map((m) => ({
     ...m,
+    truncated: Boolean(m.truncated),
     citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })),
     sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text }))
   }))
 }
 
+type Row = Omit<Message, 'citations' | 'sources' | 'truncated'> & { truncated: number }
+
 /** Throws if the chat does not exist (foreign key). Bumps the chat to the top of the list. */
-export function addMessage(db: DatabaseSync, chatId: number, role: Role, content: string, citations: Citation[] = [], sources: Source[] = []): Message {
+export function addMessage(
+  db: DatabaseSync,
+  chatId: number,
+  role: Role,
+  content: string,
+  citations: Citation[] = [],
+  sources: Source[] = [],
+  reply: Partial<Reply> = {}
+): Message {
   const now = Date.now()
   return transaction(db, () => {
     const message = db
-      .prepare('INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?) RETURNING *')
-      .get(chatId, role, content, now) as Omit<Message, 'citations' | 'sources'>
+      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
+      .get(chatId, role, content, now, reply.model ?? null, reply.fallback_from ?? null, Number(reply.truncated ?? false)) as Row
     const insert = db.prepare('INSERT INTO citations (message_id, n, document, page, text) VALUES (?, ?, ?, ?, ?)')
     for (const c of citations) insert.run(message.id, c.n, c.document, c.page, c.text)
     const source = db.prepare('INSERT INTO sources (message_id, n, url, title, text) VALUES (?, ?, ?, ?, ?)')
     for (const s of sources) source.run(message.id, s.n, s.url, s.title, s.text)
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    return { ...message, citations, sources }
+    return { ...message, truncated: Boolean(message.truncated), citations, sources }
   })
 }
 

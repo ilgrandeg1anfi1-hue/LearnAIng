@@ -2,6 +2,23 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
+## [Non rilasciato]
+### Aggiunto
+- Formule matematiche, fisiche e chimiche rese come MathML (KaTeX con mhchem): `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, `\ce{…}`; i prezzi con il dollaro restano testo; il TeX non valido appare come codice (ADR 013).
+- Sotto ogni risposta: il modello che l'ha scritta e gli avvisi quando Automatico ha ripiegato su un altro modello, quando il modello è piccolo o quando la risposta è stata tagliata al limite di lunghezza (con l'azione **Continua**).
+- Avviso sotto il composer quando il modello scelto è piccolo.
+- Test E2E di contrasto WCAG AA su tutte le viste, in tema chiaro e scuro.
+
+### Modificato
+- La lingua della risposta è dichiarata nel prompt (italiano per le domande in italiano, anche con fonti in inglese).
+- Regola di formato comune a Chat e Ricerca: formule in LaTeX, codice in blocchi, diagrammi come tabelle, elenchi o schemi in testo.
+- Durante lo streaming la vista segue il testo solo se si è già in fondo.
+
+### Corretto
+- `\(`, `\[`, `\frac`, `\nu` non vengono più rovinati dagli escape di Markdown.
+- I blocchi `<think>` dei modelli di ragionamento non compaiono più né vengono salvati.
+- Contrasto insufficiente: testo bianco sui pulsanti blu (3,9:1 → 5,2:1) e testo degli errori in tema chiaro.
+
 ## [0.4.0-fase4] - 2026-11-21
 ### Aggiunto
 - Research Engine: ricerca web con SearXNG o Brave (`search.ts`), lettura delle pagine con SSRF guard e Readability in worker (`web.ts`), pipeline a stati con avanzamento in UI e fonti salvate con la chat (`research.ts`, ADR 002).

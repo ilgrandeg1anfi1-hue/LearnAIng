@@ -30,9 +30,12 @@
   --fill: light-dark(rgb(0 0 0 / 0.04), rgb(255 255 255 / 0.06));
   --fill-strong: light-dark(rgb(0 0 0 / 0.075), rgb(255 255 255 / 0.11));
   --accent: #2f7cf6;
+  /* Filled buttons with white text: --accent itself gives only 3.9:1 (e2e/theme.spec.ts wants 4.5:1). */
+  --accent-fill: #2468d8;
   --on-accent: #ffffff;
   --link: light-dark(#1d5fd1, #6ea4ff);
   --danger: light-dark(#d70015, #ff6961);
+  --warn: light-dark(#8a4b00, #f2b35b);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --ui: 'Inter', system-ui, sans-serif;
@@ -644,6 +647,21 @@ button.destructive:hover:not(:disabled),
   font-weight: 600;
 }
 
+/* Native MathML (src/renderer/src/math.ts). Cambria Math ships with Windows; long display formulas scroll in their own box. */
+.prose math {
+  font-family: 'Cambria Math', math;
+  font-size: 1.1em;
+  overflow-wrap: normal;
+}
+
+.prose math[display='block'] {
+  display: block math;
+  margin: 0.9em 0;
+  padding: 0.2em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 .error {
   display: flex;
   align-items: center;
@@ -655,7 +673,8 @@ button.destructive:hover:not(:disabled),
   padding: 0.5rem 0.5rem 0.5rem 1rem;
   border-radius: 12px;
   background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
+  /* Darker than --danger in light: on its own tint (and the button's) --danger reads under 4.5:1. */
+  color: light-dark(#9c000e, var(--danger));
   font-size: 0.875rem;
   animation: rise 0.28s var(--ease) both;
 }
@@ -727,7 +746,7 @@ button.destructive:hover:not(:disabled),
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--on-accent);
 }
 
@@ -736,7 +755,7 @@ button.destructive:hover:not(:disabled),
 }
 
 .send:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, #fff);
+  background: color-mix(in srgb, var(--accent-fill) 88%, #000);
 }
 
 .send:disabled {
@@ -1182,13 +1201,13 @@ button.destructive:hover:not(:disabled),
 
 .settings button.primary {
   border-color: transparent;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--on-accent);
   font-weight: 500;
 }
 
 .settings button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, #fff);
+  background: color-mix(in srgb, var(--accent-fill) 88%, #000);
 }
 
 .settings button.danger:hover:not(:disabled) {
@@ -1683,4 +1702,24 @@ button.destructive:hover:not(:disabled),
 .study button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Under an answer: the model that wrote it, then warnings that change how far to trust it (ADR 013). */
+.reply-notes {
+  margin: 0.5rem 0 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.reply-notes p {
+  margin: 0.125rem 0;
+}
+
+.reply-notes .warning,
+.hint.warning {
+  color: var(--warn);
+}
+
+.reply-notes .warning::before {
+  content: '⚠ ';
 }

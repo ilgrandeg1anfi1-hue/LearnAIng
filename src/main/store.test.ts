@@ -179,7 +179,8 @@ describe('secure deletion', () => {
     migrate(old, migrations.slice(0, 6))
     old.exec('PRAGMA foreign_keys = ON')
     const chat = createChat(old, 'c')
-    addMessage(old, chat.id, 'user', 'oldmarkerp5m2')
+    // Raw insert: addMessage writes columns that version 6 does not have yet.
+    old.prepare("INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, 'user', ?, 0)").run(chat.id, 'oldmarkerp5m2')
     old.prepare('DELETE FROM chats WHERE id = ?').run(chat.id)
     old.close()
     expect(onDisk(file, 'oldmarkerp5m2')).toBe(true)
@@ -220,6 +221,17 @@ describe('repository', () => {
       ['assistant', 'r']
     ])
     expect(listChats(db)[0]).toMatchObject({ id: a.id, updated_at: 2000 })
+  })
+
+  it('keeps which model wrote an answer, a fallback and a cut-off', () => {
+    const a = createChat(db, 'a')
+    const saved = addMessage(db, a.id, 'assistant', 'r', [], [], { model: 'small-1b', fallback_from: 'big', truncated: true })
+    expect(saved).toMatchObject({ model: 'small-1b', fallback_from: 'big', truncated: true })
+    addMessage(db, a.id, 'user', 'q')
+    expect(listMessages(db, a.id).map(({ model, fallback_from, truncated }) => ({ model, fallback_from, truncated }))).toEqual([
+      { model: 'small-1b', fallback_from: 'big', truncated: true },
+      { model: null, fallback_from: null, truncated: false }
+    ])
   })
 
   it('rejects messages for a missing chat or with an unknown role', () => {

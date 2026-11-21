@@ -151,5 +151,12 @@
   "study.exercises": "Examples and exercises",
   "study.exercisesPrompt": "Give me a concrete example and 3 graded exercises on the last topic, with the solutions at the end.",
   "study.review": "Review summary",
-  "study.reviewPrompt": "Write a review summary of this conversation: key concepts, how they connect, what is verified and what remains uncertain, and 5 self-test questions with short answers."
+  "study.reviewPrompt": "Write a review summary of this conversation: key concepts, how they connect, what is verified and what remains uncertain, and 5 self-test questions with short answers.",
+  "study.continue": "Continue",
+  "study.continuePrompt": "Continue exactly where you stopped, without repeating what you already wrote.",
+  "reply.model": "Answer by {model}",
+  "reply.fallback": "{from} did not answer: {model} answered instead.",
+  "reply.small": "{model} is a small model: answers may be inaccurate, check the important points.",
+  "reply.truncated": "Answer cut off at the length limit: use “Continue” for the rest.",
+  "reply.smallNext": "{model} is a small model: for studying pick a larger one, if you have one."
 }

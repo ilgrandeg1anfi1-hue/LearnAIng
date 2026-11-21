@@ -151,5 +151,12 @@
   "study.exercises": "Esempi ed esercizi",
   "study.exercisesPrompt": "Dammi un esempio concreto e 3 esercizi graduati sull'ultimo argomento, con le soluzioni alla fine.",
   "study.review": "Riassunto per il ripasso",
-  "study.reviewPrompt": "Prepara un riassunto per il ripasso di questa conversazione: concetti chiave, collegamenti tra loro, cosa è verificato e cosa resta incerto, e 5 domande di autoverifica con risposta breve."
+  "study.reviewPrompt": "Prepara un riassunto per il ripasso di questa conversazione: concetti chiave, collegamenti tra loro, cosa è verificato e cosa resta incerto, e 5 domande di autoverifica con risposta breve.",
+  "study.continue": "Continua",
+  "study.continuePrompt": "Continua esattamente da dove ti sei interrotto, senza ripetere quanto già scritto.",
+  "reply.model": "Risposta di {model}",
+  "reply.fallback": "{from} non ha risposto: ha risposto {model} al suo posto.",
+  "reply.small": "{model} è un modello piccolo: le risposte possono essere imprecise, verifica i punti importanti.",
+  "reply.truncated": "Risposta interrotta al limite di lunghezza: usa «Continua» per il resto.",
+  "reply.smallNext": "{model} è un modello piccolo: per studiare scegline uno più grande, se ne hai."
 }

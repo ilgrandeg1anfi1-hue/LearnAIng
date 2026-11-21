@@ -154,3 +154,29 @@ test('no application menu; chat replies follow the tutor rules and study actions
   await expect(study).toBeVisible() // offered again under the new answer
   await app.close()
 })
+
+test('formulas render as MathML, reasoning stays hidden, a cut-off answer is flagged and can be continued', async () => {
+  const { app, win } = await launch(test.info().outputPath('data'))
+  await addMockProvider(win, mock.url)
+  const box = win.getByRole('textbox', { name: it['composer.label'] })
+  // The mock echoes the message: the reply carries the formulas and, first, a <think> block.
+  await box.fill(String.raw`THINK energia $E = h\nu$, \(x^2\) e $\ce{H2O}$, prezzo $5 e $10` + '\n\n' + String.raw`$$\frac{1}{2}mv^2$$`)
+  await box.press('Enter')
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  const prose = win.locator('.message.assistant .prose').last()
+  await expect(prose.locator('math')).toHaveCount(4)
+  await expect(prose.locator('math[display="block"]')).toHaveCount(1)
+  await expect(prose).toContainText('prezzo $5 e $10')
+  for (const raw of [String.raw`\nu`, String.raw`\frac`, String.raw`\ce`, String.raw`\(`, 'ragionamento nascosto']) expect(await prose.innerText()).not.toContain(raw)
+  await expect(win.locator('.reply-notes').last()).toHaveText(it['reply.model'].replace('{model}', 'mock-model'))
+
+  await box.fill('TRUNCATE')
+  await box.press('Enter')
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(win.locator('.reply-notes .warning').last()).toHaveText(it['reply.truncated'])
+  await win.getByRole('group', { name: it['study.label'] }).getByRole('button', { name: it['study.continue'] }).click()
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(win.locator('.message.user .bubble').last()).toHaveText(it['study.continuePrompt'])
+  await expect(win.getByRole('button', { name: it['study.continue'] })).toHaveCount(0) // the new answer is complete
+  await app.close()
+})

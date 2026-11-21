@@ -209,6 +209,14 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - Fuse invariati (RunAsNode, NodeOptions, NodeCliInspect disabilitati; AsarIntegrity e OnlyLoadAppFromAsar abilitati); CSP di produzione senza `unsafe`; `npm audit` invariato (6 moderate solo build), 0 nelle dipendenze runtime.
 - Criterio "le risposte citano i passaggi corretti": coperto con il provider mock (che cita sempre `[1]`) e dal test di recall (il passaggio giusto è il primo per tutte le 14 domande). **Non ancora provato con un modello reale** (Ollama o cloud): da fare a mano, vedi "Problemi aperti".
 
+## Studio e Ricerca — blocco 2: resa e affidabilità (2026-11-21, ADR 013)
+- **Formule**: KaTeX 0.19.1 (nuova dipendenza, solo bundle del renderer) con output MathML + mhchem, estensione di marked in `src/renderer/src/math.ts` (`$`, `$$`, `\(`, `\[`, regola di Pandoc per i prezzi, TeX non valido mostrato come codice). Prima: `\(E = h\nu\)` diventava `(E = h u)`.
+- **Avvisi sotto le risposte** (migrazione 8): modello usato, ripiego di Automatico (`fallback_from`), modello piccolo (`looksSmall`, dal nome), risposta tagliata (`onTruncated` nei due adapter) con azione **Continua**; suggerimento sotto il composer se il modello scelto è piccolo. Risolve il problema 17 della Fase 4.
+- **Prompt**: `FORMAT` comune (formule LaTeX, codice, diagrammi senza Mermaid) e `languageRule()` (italiano dichiarato per domande in italiano). `<think>` rimosso in vista e al salvataggio. Scorrimento automatico solo se si è in fondo.
+- **Tema**: nuovo `e2e/theme.spec.ts` (contrasto WCAG AA di ogni testo, chiaro e scuro); corretti pulsanti primari (3,9 → 5,2:1) ed errore in chiaro. Gli screenshot "chiari in tema scuro" erano l'emulazione `prefers-color-scheme` di Playwright.
+- **Verifica:** `npm run lint` verde; `npm test` **291 passati**; `npm run test:e2e` **16 passati, 3 saltati**.
+- **Limiti:** diagrammi non disegnati (scelta: niente Mermaid); lingua riconosciuta solo IT/EN; dimensione del modello solo dal nome; il report della Ricerca profonda è ancora JSON (LaTeX con backslash da raddoppiare): risolto nel blocco 3.
+
 ## Verifica di chiusura Fase 4 (2026-11-21)
 - `npm run lint` verde; `npm test` **277 passati**; `npm run test:e2e` **13 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` verde; gitleaks dall'hook pre-commit.
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".

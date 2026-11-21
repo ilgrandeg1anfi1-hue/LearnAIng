@@ -81,6 +81,16 @@ describe('openai-compatible', () => {
     expect(JSON.parse(seen[0].body)).toEqual({ model: 'm1', messages: chat, stream: true, max_tokens: 100 })
   })
 
+  it('reports an answer cut off at the token limit', async () => {
+    let cut = 0
+    handler = (_req, res) => events(res, [delta('parz'), { choices: [{ delta: {}, finish_reason: 'length' }] }, '[DONE]'])
+    expect(await collect(openai().stream(chat, { model: 'm', maxTokens: 5, onTruncated: () => cut++ }))).toBe('parz')
+    expect(cut).toBe(1)
+    handler = (_req, res) => events(res, [delta('ok'), { choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]'])
+    await collect(openai().stream(chat, { model: 'm', maxTokens: 5, onTruncated: () => cut++ }))
+    expect(cut).toBe(1)
+  })
+
   it('sends no authorization header without a key (local servers)', async () => {
     handler = (_req, res) => events(res, [delta('ok'), '[DONE]'])
     await collect(openai({ apiKey: undefined }).stream(chat, { model: 'm', maxTokens: 10 }))
@@ -196,6 +206,18 @@ describe('anthropic', () => {
     expect(seen[0].headers['anthropic-version']).toBe('2026-10-21')
     expect(seen[0].headers.authorization).toBeUndefined()
     expect(JSON.parse(seen[0].body)).toEqual({ model: 'claude-x', max_tokens: 200, stream: true, system: 'Be brief.', messages: messages.slice(1) })
+  })
+
+  it('reports an answer cut off at max_tokens', async () => {
+    let cut = 0
+    handler = (_req, res) =>
+      events(res, [
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'parz' } },
+        { type: 'message_delta', delta: { stop_reason: 'max_tokens' } },
+        { type: 'message_stop' }
+      ])
+    expect(await collect(anthropic().stream(chat, { model: 'c', maxTokens: 5, onTruncated: () => cut++ }))).toBe('parz')
+    expect(cut).toBe(1)
   })
 
   it('json mode goes in the system prompt', async () => {

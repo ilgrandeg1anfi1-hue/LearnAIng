@@ -9,7 +9,8 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
 /**
  * OpenAI-compatible fake on 127.0.0.1. Lists four models (the last one only for its long name) and streams back "**echo**" + the last message.
  * Message triggers: FAIL → 401 that echoes the key back; PARTIAL → 401 that echoes only its prefix and suffix (OpenAI style); SLOW → one delta, then waits forever;
- * SILENT → headers, then nothing; FALLBACK → 503 from mock-big only. mock-broken always fails.
+ * SILENT → headers, then nothing; FALLBACK → 503 from mock-big only; THINK → a <think> block first; TRUNCATE → stops at the
+ * token limit (finish_reason "length"). mock-broken always fails.
  * Given document excerpts (system message), the answer ends with " [1] [9]": a real citation and one out of range.
  * Keyword rewrites for document search (system message with "search keywords") answer with the question, the earlier user turns
  * and a synonym ("impollinatori" → "bombi"); they are recorded with `rewrite: true` and the fenced `user` text, so chat assertions skip them.
@@ -95,8 +96,13 @@ export async function startMockProvider() {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       if (last.includes('SILENT')) return
       const send = (content: string) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+      if (last.includes('THINK')) send('<think>ragionamento nascosto</think>')
       send('**echo**\n\n')
       if (last.includes('SLOW')) return send('partial')
+      if (last.includes('TRUNCATE')) {
+        send('inizio della risposta')
+        return res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`)
+      }
       send(last)
       if (system?.includes('<excerpt n="1"')) send(' [1] [9]')
       res.end('data: [DONE]\n\n')

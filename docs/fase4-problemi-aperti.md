@@ -9,7 +9,7 @@ Stato: tre modalità distinte (Chat, Ricerca, Ricerca profonda) e azioni di stud
 3. **Il secondo giro della ricerca profonda può non aggiungere nulla.** Invariato.
 4. **Se il piano fallisce, si cerca la domanda intera come query.** Ora è anche il comportamento voluto della Ricerca veloce (domande ≤ 200 caratteri senza conversazione precedente). Con domande lunghe resta la pianificazione.
 15. **Ricerca veloce: nessun giudizio di pertinenza.** Senza estrazione, una pagina fuori tema diventa comunque una fonte (il modello la ignora, ma compare nell'elenco). `passages()` usa solo la sovrapposizione di radici: niente sinonimi, parole di 3 lettere (es. «api») ignorate.
-16. **Formule LaTeX non renderizzate.** I modelli scrivono `(E = h\nu)` o `[ K = h\nu - \Phi ]`: appaiono come testo. Servirebbe un renderer matematico (nuova dipendenza, da approvare).
+16. ~~**Formule LaTeX non renderizzate.**~~ — risolto (ADR 013, KaTeX MathML). I modelli scrivono `(E = h\nu)` o `[ K = h\nu - \Phi ]`: appaiono come testo. Servirebbe un renderer matematico (nuova dipendenza, da approvare).
 
 ## Tempi e UX
 5. ~~**Report lento senza avanzamento.**~~ — Ricerca veloce: risposta in streaming (primo testo a ~2,5 s dal vivo). Ricerca profonda: il report resta JSON senza streaming (90–120 s con modelli lenti, per scelta: è la modalità approfondita).
@@ -17,7 +17,7 @@ Stato: tre modalità distinte (Chat, Ricerca, Ricerca profonda) e azioni di stud
 7. **Timeout per chiamata uguale per ogni fase**: invariato.
 8. **Dopo "Interrompi", il worker Readability resta attivo fino a 15 s.** Invariato.
 9. **Finestre strette**: il suggerimento sotto il composer è nascosto. Invariato; i nomi delle modalità sono più lunghi ("Ricerca profonda"), il test di layout passa a tutte le misure.
-17. **Ripiego silenzioso su un modello locale.** Se la chiave del provider cloud non si decifra (o il provider dà errore), "Automatico" passa al candidato successivo, anche un modello locale minuscolo, senza dirlo: le risposte peggiorano molto senza avviso. Visto nella prova dal vivo con una copia dei dati senza `Local State`.
+17. ~~**Ripiego silenzioso su un modello locale.**~~ — risolto (ADR 013: avviso sotto la risposta e sotto il composer). Se la chiave del provider cloud non si decifra (o il provider dà errore), "Automatico" passa al candidato successivo, anche un modello locale minuscolo, senza dirlo: le risposte peggiorano molto senza avviso. Visto nella prova dal vivo con una copia dei dati senza `Local State`.
 
 ## Sicurezza (sotto la soglia della review, non sfruttabili)
 10. ~~`data-message` scritto dal modello~~ — corretto, ora con E2E (`e2e/chat.spec.ts`, provato per mutazione: senza la regola il test fallisce).

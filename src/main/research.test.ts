@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Phase } from '../shared/router'
 import type { ChatMessage } from './providers'
-import { MODES, parseJson, passages, research, ResearchError, synthesizeMessages, toFacts, toQueries, toReport, userUrls, type Deps, type Page, type Progress } from './research'
+import { languageOf, languageRule, MODES, parseJson, passages, research, ResearchError, synthesizeMessages, toFacts, toQueries, toReport, userUrls, type Deps, type Page, type Progress } from './research'
 import type { SearchResult } from './search'
 
 // A fake web: query → results, url → page text. Pages whose text says IRRELEVANT are judged so by the fake model.
@@ -83,7 +83,7 @@ describe('research pipeline (normal: fast)', () => {
     ])
     expect(answer).toBe('## Sì\n\nLe api impollinano [1].')
     expect(analysis).toBeUndefined()
-    expect(f.calls[0].messages[0].content).toContain('Markdown (not JSON)')
+    expect(f.calls[0].messages[0].content).toContain('Markdown, not JSON')
     expect(f.calls[0].messages[1].content).toContain('<source n="1" url="https://a.example/api"')
     expect(f.progress.map((p) => p.stage).filter((s, i, a) => s !== a[i - 1])).toEqual(['search', 'read', 'synthesize'])
   })
@@ -326,5 +326,24 @@ describe('toReport', () => {
     const system = synthesizeMessages('Domanda?', [])[0].content
     expect(system).toContain('{"answer": "...", "analysis": "..."}')
     expect(system).toContain('Open with the direct answer')
+  })
+})
+
+describe('reply language', () => {
+  it('tells Italian from English by function words, and says so in the prompt', () => {
+    expect(languageOf('Che cos’è l’effetto fotoelettrico e perché è importante?')).toBe('it')
+    expect(languageOf('Spiegami la fotosintesi')).toBe('it')
+    expect(languageOf('What is the photoelectric effect and why does it matter?')).toBe('en')
+    expect(languageOf('Fotosintesi')).toBeUndefined()
+    expect(languageRule('Come funziona un transistor?')).toContain('Italian')
+    expect(languageRule('xyz')).toContain('language of the question')
+  })
+
+  it('states the language and the formula format in the answer prompts', async () => {
+    const f = fake()
+    await research('Come impollinano le api?', 'deep', f.deps)
+    const system = f.calls.at(-1)!.messages[0].content
+    expect(system).toContain('in Italian')
+    expect(system).toContain('$...$')
   })
 })

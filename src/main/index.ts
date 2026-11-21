@@ -6,11 +6,12 @@ import { pathToFileURL } from 'node:url'
 import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
 import { presets, searchPresets } from '../shared/presets'
+import { stripThinking } from '../shared/reply'
 import { ranked, type Phase } from '../shared/router'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
-import { modes, research, ResearchError, type Mode, type Report, type Source } from './research'
+import { FORMAT, languageRule, modes, research, ResearchError, type Mode, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
 import { fetchPage, readable } from './web'
@@ -63,7 +64,8 @@ import {
   setSearchKey,
   setSetting,
   syncModels,
-  updateModel
+  updateModel,
+  type Reply
 } from './store'
 
 const TITLE_MAX = 200
@@ -229,6 +231,9 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
   const engine = getSearchEngine(db)
   if (!engine) throw new Error(t('research.noEngine'))
   const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+  // What the answer is labelled with (ADR 013): every model that answered a call, the first choice that failed, a cut-off answer.
+  const used = new Set<string>()
+  const reply: Reply = { model: null, fallback_from: null, truncated: false }
   const ask = async (phase: Phase, messages: ChatMessage[], stream = false) => {
     const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
     const pinned = enabled.find((m) => m.id === pinnedId)
@@ -236,7 +241,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     const candidates = pinned ? [pinned] : (fit.length ? fit : ranked(enabled, 'chat')).slice(0, AUTO_ATTEMPTS)
     if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
     let last: unknown
-    for (const model of candidates) {
+    for (const [i, model] of candidates.entries()) {
       let empty = false
       let text = ''
       // One stuck request (a gateway that never answers) must not hold the whole research until its overall limit.
@@ -245,13 +250,19 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
       try {
         const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
         const maxTokens = RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS
-        const options = { model: model.name, json: model.json && !stream, maxTokens, signal: AbortSignal.any([signal, attempt]) }
+        // Only the streamed answer is shown: a cut-off plan or extract reply just fails validation and is retried.
+        const onTruncated = () => (reply.truncated ||= stream)
+        const options = { model: model.name, json: model.json && !stream, maxTokens, signal: AbortSignal.any([signal, attempt]), onTruncated }
         for await (const delta of p.stream(messages, options)) {
           text += delta
           // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
           if (stream && !wc.isDestroyed()) wc.send('messages:delta', chatId, delta)
         }
-        if (text) return text
+        if (text) {
+          used.add(model.name)
+          if (i > 0) reply.fallback_from ??= candidates[0].name
+          return text
+        }
         empty = true
         throw new Error(t('provider.empty'))
       } catch (e) {
@@ -265,7 +276,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     }
     throw last
   }
-  return research(question, mode, {
+  const result = await research(question, mode, {
     ask,
     search: (query, count) => search.search(query, count, signal),
     read: async (url) => {
@@ -279,6 +290,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     },
     signal
   }, history)
+  return { ...result, reply: { ...reply, model: [...used].join(', ') || null } }
 }
 
 function provider(id: number) {
@@ -415,7 +427,7 @@ app.whenReady().then(() => {
         const controller = new AbortController()
         const timeout = AbortSignal.timeout(RESEARCH_TIMEOUT_S * 1000)
         running.set(id, controller)
-        let result: Report & { sources: Source[] }
+        let result: Report & { sources: Source[]; reply: Reply }
         try {
           const signal = AbortSignal.any([controller.signal, timeout])
           result = await runResearch(id, content as string, mode as Mode, chat.model_id, signal, sender as WebContents)
@@ -428,7 +440,7 @@ app.whenReady().then(() => {
         }
         if (!getChat(db, id)) return null // chat deleted meanwhile
         // Model output is checked: only numbers of sources it was actually given become citations.
-        const { answer, analysis, sources } = result
+        const { answer, analysis, sources, reply } = result
         // The answer first; the check of its sources stays folded until opened. marked keeps Markdown between the HTML lines.
         const report = analysis ? `${answer}
 
@@ -441,7 +453,7 @@ ${analysis}
         const citations = citedNumbers(report)
           .filter((n) => n >= 1 && n <= sources.length)
           .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
-        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources)]
+        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources, reply)]
       }
       const enabled = listModels(db).filter((m) => m.enabled)
       const pinned = enabled.find((m) => m.id === chat.model_id)
@@ -458,6 +470,7 @@ ${analysis}
       running.set(id, controller)
       let reply = ''
       let excerpts: Excerpt[] = []
+      const meta: Reply = { model: null, fallback_from: null, truncated: false }
       try {
         const rewrite = async (messages: ChatMessage[]) => {
           const [model] = candidates
@@ -472,7 +485,7 @@ ${analysis}
         excerpts = hits.map(({ document, page, text }) => ({ document, page, text }))
         // One system message: the excerpts (if any) first, so the documents rule stays on top, then the tutor's way of teaching.
         const history = [
-          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR].filter(Boolean).join('\n\n') },
+          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR, FORMAT, languageRule(content as string)].filter(Boolean).join('\n\n') },
           ...saved.map(({ role, content }) => ({ role, content })),
           { role: 'user' as const, content: content as string }
         ]
@@ -480,7 +493,8 @@ ${analysis}
           let empty = false
           try {
             const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
-            for await (const delta of p.stream(history, { model: model.name, maxTokens: CHAT_MAX_TOKENS, signal })) {
+            const onTruncated = () => (meta.truncated = true)
+            for await (const delta of p.stream(history, { model: model.name, maxTokens: CHAT_MAX_TOKENS, signal, onTruncated })) {
               reply += delta
               // Window gone: nobody can read the rest, so stop paying for it.
               if (wc.isDestroyed()) controller.abort()
@@ -490,7 +504,12 @@ ${analysis}
               empty = true
               throw new Error(t('provider.empty'))
             }
-            if (reply) setModelCheck(db, model.id, null)
+            if (reply) {
+              setModelCheck(db, model.id, null)
+              meta.model = model.name
+              // Not when stopped before any text: a stop is not a failure. Pinned models never fall back (one candidate).
+              if (i > 0) meta.fallback_from = candidates[0].name
+            }
             break
           } catch (e) {
             if (signal.aborted) {
@@ -510,13 +529,15 @@ ${analysis}
       } finally {
         running.delete(id)
       }
+      // Reasoning streamed inside the answer is neither kept nor sent back with the history.
+      reply = stripThinking(reply)
       // Chat deleted while answering: nothing left to save it into.
       if (!reply || !getChat(db, id)) return null
       // Model output is checked: only numbers of excerpts it was actually given become citations.
       const citations = citedNumbers(reply)
         .filter((n) => n >= 1 && n <= excerpts.length)
         .map((n) => ({ n, ...excerpts[n - 1] }))
-      return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply, citations)]
+      return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply, citations, [], meta)]
     }
   )
   handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())

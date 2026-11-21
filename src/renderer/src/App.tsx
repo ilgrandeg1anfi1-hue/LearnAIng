@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { Chat, Citation, Document, Message, Mode, Model, Progress, Settings, Source } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
+import { looksSmall } from '../../shared/reply'
 import { ranked, route } from '../../shared/router'
 import { renderMarkdown } from './markdown'
 import SettingsView from './Settings'
@@ -60,6 +61,8 @@ export default function App() {
   const frame = useRef(0)
   /** Sequence of the latest openChat call: a slower earlier load must not overwrite the thread. */
   const openSeq = useRef(0)
+  /** The thread follows new text only while the user is at its bottom: scrolling up to read stops it. */
+  const stick = useRef(true)
   /** Set when Enter/Escape already closed the rename input, so the blur that follows does not save again. */
   const ignoreBlur = useRef(false)
 
@@ -106,7 +109,7 @@ export default function App() {
 
   // Block body: in recent Chromium scrollIntoView returns a Promise, which React would call as cleanup.
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' })
+    if (stick.current) end.current?.scrollIntoView({ block: 'end' })
   }, [messages, pending])
 
   if (!prefs) return null
@@ -167,6 +170,7 @@ export default function App() {
         setCurrentId(id)
         if (modelId !== null) await window.api.setChatModel(id, modelId)
       }
+      stick.current = true // sending jumps to the new exchange
       setPending({ chatId: id, question: text, answer: '' })
       const pair = await window.api.sendMessage(id, text, preset ? 'chat' : mode)
       if (pair) {
@@ -447,7 +451,15 @@ export default function App() {
             </p>
             {/* The evidence panel covers the thread only, never the composer. */}
             <div className="stage">
-              <section className="thread" aria-label={t('chat.messages')} onClick={openCitation}>
+              <section
+                className="thread"
+                aria-label={t('chat.messages')}
+                onClick={openCitation}
+                onScroll={(e) => {
+                  const el = e.currentTarget
+                  stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+                }}
+              >
                 <div className="column">
                   {messages.length === 0 && !live ? (
                     <Welcome key={currentId ?? 'new'} titles={t('welcome.title')} subtitle={t('welcome.subtitle')} />
@@ -463,6 +475,7 @@ export default function App() {
                           <h2 className="sr-only">{t('role.assistant')}</h2>
                           <Prose content={m.content} citations={m.citations} citeLabel={t('cite.open')} />
                           {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
+                          <ReplyNotes message={m} t={t} />
                         </article>
                       )
                     )
@@ -470,7 +483,7 @@ export default function App() {
                   {!live && messages.at(-1)?.role === 'assistant' && (
                     // Study actions: follow-ups in chat mode that keep the conversation's context.
                     <div className="study" role="group" aria-label={t('study.label')}>
-                      {studyActions.map((k) => (
+                      {(messages.at(-1)?.truncated ? (['continue', ...studyActions] as const) : studyActions).map((k) => (
                         <button key={k} type="button" disabled={sending || !ready} onClick={() => void send(t(`study.${k}Prompt`))}>
                           {t(`study.${k}`)}
                         </button>
@@ -617,7 +630,9 @@ export default function App() {
                     </label>
                   ))}
                 </div>
-                {ready ? (
+                {ready && looksSmall(ready.name) ? (
+                  <p className="hint warning">{t('reply.smallNext', { model: ready.name })}</p>
+                ) : ready ? (
                   <p className="hint">{t(mode !== 'chat' ? `mode.${mode}Hint` : documents.length ? 'docs.hint' : 'composer.hint')}</p>
                 ) : (
                   <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
@@ -630,6 +645,27 @@ export default function App() {
         )}
       </main>
     </>
+  )
+}
+
+/** Who wrote an answer, and the warnings that change how far to trust it: a fallback model, a small model, a cut-off. */
+function ReplyNotes({ message: m, t }: { message: Message; t: (key: Key, vars?: Record<string, string>) => string }) {
+  if (!m.model && !m.truncated) return null // answers saved before 0.5
+  const model = m.model ?? ''
+  const warnings = [
+    m.fallback_from && t('reply.fallback', { from: m.fallback_from, model }),
+    model.split(', ').some(looksSmall) && t('reply.small', { model: model.split(', ').filter(looksSmall).join(', ') }),
+    m.truncated && t('reply.truncated')
+  ].filter((w): w is string => Boolean(w))
+  return (
+    <div className="reply-notes">
+      {model && <p>{t('reply.model', { model })}</p>}
+      {warnings.map((w) => (
+        <p key={w} className="warning">
+          {w}
+        </p>
+      ))}
+    </div>
   )
 }
 

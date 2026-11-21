@@ -7,7 +7,8 @@ export type Kind = 'openai-compatible' | 'anthropic'
 export const kinds: readonly Kind[] = ['openai-compatible', 'anthropic']
 export type Connection = { kind: Kind; baseUrl: string; apiKey?: string }
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
-export type StreamOptions = { model: string; json?: boolean; maxTokens: number; signal?: AbortSignal }
+/** `onTruncated`: called when the model stopped at `maxTokens`, so the answer is incomplete. */
+export type StreamOptions = { model: string; json?: boolean; maxTokens: number; signal?: AbortSignal; onTruncated?: () => void }
 /** What a model listing tells us; anything missing stays unknown in the registry. */
 export type Discovered = { name: string; context?: number; costIn?: number; costOut?: number; json?: boolean }
 
@@ -44,7 +45,7 @@ export function connect(c: Connection): Provider {
 function openaiCompatible(c: Connection): Provider {
   const headers: Record<string, string> = c.apiKey ? { authorization: `Bearer ${c.apiKey}` } : {}
   return {
-    async *stream(messages, { model, json, maxTokens, signal }) {
+    async *stream(messages, { model, json, maxTokens, signal, onTruncated }) {
       const body = {
         model,
         messages: json ? [{ role: 'system', content: JSON_INSTRUCTION }, ...messages] : messages,
@@ -61,8 +62,9 @@ function openaiCompatible(c: Connection): Provider {
       }
       for await (const data of sse(c, res)) {
         if (data === '[DONE]') return
-        const chunk = parse(c, data) as { error?: { message?: string }; choices?: { delta?: { content?: unknown } }[] }
+        const chunk = parse(c, data) as { error?: { message?: string }; choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[] }
         if (chunk.error) throw fail(c, 'server', chunk.error.message ?? data)
+        if (chunk.choices?.[0]?.finish_reason === 'length') onTruncated?.()
         const text = chunk.choices?.[0]?.delta?.content
         if (typeof text === 'string' && text) yield text
       }
@@ -85,15 +87,16 @@ function openaiCompatible(c: Connection): Provider {
 function anthropic(c: Connection): Provider {
   const headers: Record<string, string> = { 'anthropic-version': ANTHROPIC_VERSION, ...(c.apiKey ? { 'x-api-key': c.apiKey } : {}) }
   return {
-    async *stream(messages, { model, json, maxTokens, signal }) {
+    async *stream(messages, { model, json, maxTokens, signal, onTruncated }) {
       // No prefill on current models: JSON is asked for in the system prompt.
       const all: ChatMessage[] = json ? [{ role: 'system', content: JSON_INSTRUCTION }, ...messages] : messages
       const system = all.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n')
       const body = { model, max_tokens: maxTokens, stream: true, messages: all.filter((m) => m.role !== 'system'), ...(system ? { system } : {}) }
       const res = await request(c, '/messages', headers, body, signal)
       for await (const data of sse(c, res)) {
-        const event = parse(c, data) as { type?: string; delta?: { type?: string; text?: unknown }; error?: { message?: string } }
+        const event = parse(c, data) as { type?: string; delta?: { type?: string; text?: unknown; stop_reason?: unknown }; error?: { message?: string } }
         if (event.type === 'error') throw fail(c, 'server', event.error?.message ?? data)
+        if (event.type === 'message_delta' && event.delta?.stop_reason === 'max_tokens') onTruncated?.()
         if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
           yield event.delta.text
         }

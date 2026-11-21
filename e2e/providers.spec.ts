@@ -181,6 +181,10 @@ test('models are checked before use: a broken one is flagged and skipped, Automa
   await idle(win)
   await expect(win.locator('.prose').last()).toContainText('FALLBACK domanda')
   expect(mock.requests.slice(-2).map((r) => r.model)).toEqual(['mock-big', 'mock-model'])
+  // The fallback is said under the answer, not hidden (ADR 013).
+  const notes = win.locator('.reply-notes').last()
+  await expect(notes).toContainText(it['reply.model'].replace('{model}', 'mock-model'))
+  await expect(notes.locator('.warning')).toHaveText(it['reply.fallback'].replace('{from}', 'mock-big').replace('{model}', 'mock-model'))
   expect(mock.requests.filter((r) => r.model === 'mock-broken')).toHaveLength(1) // its check only
   await expect(auto).toHaveText(it['chat.auto'].replace('{model}', 'mock-model')) // mock-big is now flagged
 
