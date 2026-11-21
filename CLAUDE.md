@@ -22,11 +22,14 @@ App desktop Windows per ricerca approfondita verificata e apprendimento interatt
 | `npm run dist:local` | build + solo exe portable (temporaneo: NSIS bloccato in locale da Smart App Control finché manca la firma) |
 | `npm run check:sqlite` | verifica `node:sqlite` + FTS5 nel Node di Electron |
 
+Prova manuale con modelli e web reali (mai in CI): `REAL_DATA=<copia della cartella dati> REAL_MODE=chat|normal|deep REAL_Q="..." npx playwright test real-research`. La copia deve contenere `learnaing.db` **e** `Local State` (lì sta la chiave di `safeStorage`: senza, le chiavi API non si decifrano e "Automatico" ripiega sui modelli locali senza chiave). Cancellare la copia dopo l'uso.
+
 Verifica di fine fase: `npm run lint && npm test && npm run test:e2e && npm run dist`.
 Temporaneo, finché non arriva la firma digitale: in locale l'ultimo passo è `npm run dist:local`; NSIS + portable si costruiscono in CI (`release.yml`). Vedi `docs/PROGRESS.md`.
 
 ## Struttura
-- `src/main/` — main process (Node). `security.ts` contiene i controlli puri ai confini (testati).
+- `src/main/` — main process (Node). `security.ts` contiene i controlli puri ai confini (testati). `research.ts`: pipeline delle modalità Ricerca (`normal`) e Ricerca profonda (`deep`); la Chat e il suo prompt "tutor" sono in `index.ts` (ADR 012).
+- `e2e/` — solo test (`*.spec.ts`); `*.local.spec.ts` = prove manuali saltate senza variabili d'ambiente. Script di utilità in `scripts/`.
 - `src/preload/` — unica superficie esposta al renderer (`window.api`).
 - `src/renderer/` — React, senza Node.
 - `docs/` — architettura, sicurezza, progresso, ADR in `docs/decisions/`.

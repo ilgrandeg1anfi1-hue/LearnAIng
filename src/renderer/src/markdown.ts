@@ -12,14 +12,15 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 
 /**
  * Markdown from untrusted sources (model output, pages, user) → sanitized HTML.
- * `cited`: numbers that have a saved citation; their "[n]" become buttons with `data-cite` (outside code and links),
- * named by `label` with its "{n}" filled in.
+ * `cited`: numbers that have a saved citation, with the name of their source; their "[n]" become buttons with `data-cite`
+ * (outside code and links), named by `label` with its "{n}" filled in. The source name goes in `data-source`, shown by CSS on hover.
  */
-export function renderMarkdown(text: string, cited: number[] = [], label = '{n}'): string {
+export function renderMarkdown(text: string, cited: { n: number; source: string }[] = [], label = '{n}'): string {
   // No forms or ids/names/classes from the content: they could mimic the app's own controls (UI redress).
   const html = DOMPurify.sanitize(marked.parse(text, { async: false }), {
     FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'button'],
-    FORBID_ATTR: ['id', 'name', 'class'],
+    // The app's own data attributes too: a fake data-message could point a citation at another message's evidence.
+    FORBID_ATTR: ['id', 'name', 'class', 'data-message', 'data-cite', 'data-source'],
   })
   if (!cited.length) return html
   const root = document.createElement('template')
@@ -35,7 +36,7 @@ export function renderMarkdown(text: string, cited: number[] = [], label = '{n}'
       ...parts.flatMap((part, i): (string | Node)[] => {
         if (i % 2 === 0) return part ? [part] : []
         const numbers = part.split(',').map(Number)
-        if (!numbers.every((n) => cited.includes(n))) return [`[${part}]`]
+        if (!numbers.every((n) => cited.some((c) => c.n === n))) return [`[${part}]`]
         return numbers.map((n) => {
           const button = document.createElement('button')
           button.type = 'button'
@@ -43,6 +44,9 @@ export function renderMarkdown(text: string, cited: number[] = [], label = '{n}'
           button.dataset.cite = String(n)
           button.textContent = String(n)
           button.setAttribute('aria-label', label.replace('{n}', String(n)))
+          // Untrusted (a page title): set as an attribute value and shown with CSS attr(), never parsed as HTML.
+          const source = cited.find((c) => c.n === n)?.source.trim()
+          if (source) button.dataset.source = source.slice(0, 200)
           return button
         })
       })

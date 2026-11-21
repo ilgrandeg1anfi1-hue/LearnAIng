@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { Chat, Citation, Document, Message, Mode, Model, Progress, Settings, Source } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
-import { route } from '../../shared/router'
+import { ranked, route } from '../../shared/router'
 import { renderMarkdown } from './markdown'
 import SettingsView from './Settings'
 import icon from '../../../build/icon.svg'
@@ -9,11 +9,14 @@ import icon from '../../../build/icon.svg'
 // Memoized: every streamed delta or keystroke re-renders App, and re-parsing the whole thread each time made long chats lag.
 // `citeLabel`: name of the [n] buttons, with "{n}" left in for renderMarkdown to fill.
 const Prose = memo(function Prose({ content, citations = [], citeLabel }: { content: string; citations?: Citation[]; citeLabel?: string }) {
-  return <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(content, citations.map((c) => c.n), citeLabel) }} />
+  return <div className="prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(content, citations.map((c) => ({ n: c.n, source: c.document })), citeLabel) }} />
 })
 
 type Prefs = Required<Settings>
 const sendModes = ['chat', 'normal', 'deep'] as const
+const studyActions = ['deeper', 'exercises', 'review'] as const
+/** Models offered by the chat's model picker besides "Automatic". */
+const PICKER_SIZE = 8
 const themes = ['system', 'light', 'dark'] as const
 // Language names stay in their own language whatever the UI language is.
 const languages = { it: 'Italiano', en: 'English' } as const
@@ -112,6 +115,13 @@ export default function App() {
   const auto = route(enabled, 'chat', documents.length > 0)
   /** The model the next message goes to: the one picked by hand, else the automatic choice. */
   const ready = enabled.find((m) => m.id === modelId) ?? auto
+  // The picker offers a short list, the router's order (models that answered their check first), never failed ones.
+  // The model pinned to this chat stays listed whatever its state. Every enabled model remains in Settings.
+  const picks = ranked(enabled, 'chat').slice(0, PICKER_SIZE)
+  const pinned = enabled.find((m) => m.id === modelId)
+  if (pinned && !picks.includes(pinned)) picks.push(pinned)
+  // Same name from two providers: only then is the provider shown.
+  const shortName = (m: Model) => (enabled.filter((o) => o.name === m.name).length > 1 ? `${m.name} · ${m.provider}` : m.name)
   const live = pending?.chatId === currentId ? pending : null
 
   /** Puts focus back on a row button once its inline control has closed (after the rerender, hence rAF). */
@@ -144,11 +154,12 @@ export default function App() {
     composer.current?.focus()
   }
 
-  async function send() {
-    const text = draft.trim()
+  /** `preset`: a study action's request, sent in chat mode; the draft is left as it is. */
+  async function send(preset?: string) {
+    const text = preset ?? draft.trim()
     if (!text || sending || !ready) return
     setSending(true)
-    setDraft('')
+    if (!preset) setDraft('')
     try {
       let id = currentId
       if (id === null) {
@@ -157,16 +168,16 @@ export default function App() {
         if (modelId !== null) await window.api.setChatModel(id, modelId)
       }
       setPending({ chatId: id, question: text, answer: '' })
-      const pair = await window.api.sendMessage(id, text, mode)
+      const pair = await window.api.sendMessage(id, text, preset ? 'chat' : mode)
       if (pair) {
         setMessages((m) => [...m, ...pair])
         setAnnouncement(t('chat.replyDone'))
         setTimeout(() => setAnnouncement(''), 2000) // cleared so the next completion is announced again
-      } else setDraft((d) => d || text) // stopped before any text: nothing was saved
+      } else if (!preset) setDraft((d) => d || text) // stopped before any text: nothing was saved
       setPending(null)
     } catch (e) {
       setPending(null)
-      setDraft((d) => d || text) // a failed send keeps the text
+      if (!preset) setDraft((d) => d || text) // a failed send keeps the text
       fail(e)
     } finally {
       setSending(false)
@@ -456,6 +467,16 @@ export default function App() {
                       )
                     )
                   )}
+                  {!live && messages.at(-1)?.role === 'assistant' && (
+                    // Study actions: follow-ups in chat mode that keep the conversation's context.
+                    <div className="study" role="group" aria-label={t('study.label')}>
+                      {studyActions.map((k) => (
+                        <button key={k} type="button" disabled={sending || !ready} onClick={() => void send(t(`study.${k}Prompt`))}>
+                          {t(`study.${k}`)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {live && (
                     <>
                       <article className="message user">
@@ -577,23 +598,27 @@ export default function App() {
                     disabled={sending}
                   >
                     <option value="">{t('chat.auto', { model: auto?.name ?? '—' })}</option>
-                    {enabled.map((m) => (
+                    {picks.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.name} · {m.provider}
+                        {shortName(m)}
                         {m.check_error !== null && ` (${t('models.failed')})`}
                       </option>
                     ))}
                   </select>
                 )}
-                <select className="model-picker mode-picker" aria-label={t('mode.label')} value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={sending}>
+                {/* Native radios: one Tab stop, arrow keys move between modes. */}
+                <div className="modes" role="radiogroup" aria-label={t('mode.label')}>
                   {sendModes.map((m) => (
-                    <option key={m} value={m}>
-                      {t(`mode.${m}`)}
-                    </option>
+                    <label key={m} title={t(`mode.${m}Hint`)}>
+                      <input type="radio" name="mode" value={m} checked={mode === m} onChange={() => setMode(m)} disabled={sending} />
+                      {m === 'normal' && <GlobeIcon />}
+                      {m === 'deep' && <DeepIcon />}
+                      <span>{t(`mode.${m}`)}</span>
+                    </label>
                   ))}
-                </select>
+                </div>
                 {ready ? (
-                  <p className="hint">{t(mode !== 'chat' ? 'mode.hint' : documents.length ? 'docs.hint' : 'composer.hint')}</p>
+                  <p className="hint">{t(mode !== 'chat' ? `mode.${mode}Hint` : documents.length ? 'docs.hint' : 'composer.hint')}</p>
                 ) : (
                   <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
                     {t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel')}
@@ -638,6 +663,25 @@ function Welcome({ titles, subtitle }: { titles: string; subtitle: string }) {
       <h1>{all[Math.floor(pick * all.length)]}</h1>
       <p>{subtitle}</p>
     </div>
+  )
+}
+
+function GlobeIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+      <path d="M2 8h12M8 2c-2.2 2.4-2.2 9.6 0 12M8 2c2.2 2.4 2.2 9.6 0 12" />
+    </svg>
+  )
+}
+
+/** Magnifier over stacked lines: several searches. */
+function DeepIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M10.3 10.3 14 14M5 5.8h4M5 8.2h3" />
+    </svg>
   )
 }
 

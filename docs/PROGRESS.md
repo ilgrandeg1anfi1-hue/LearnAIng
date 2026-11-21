@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Fase 4 — Research Engine: completata** (2026-11-21, versione 0.4.0, branch `fase4`). Verifica di fine fase verde (vedi "Verifica di chiusura Fase 4"). Chiusa con limiti noti (`docs/fase4-problemi-aperti.md`). Tag `v0.4.0-fase4` (locale, non pushato). Prossimo: piano "Studio e Ricerca" (qualità e resa → Ricerca profonda multi-agente → sistema di apprendimento).
+
 **Fase 3 — Documenti: completata** (2026-11-21, versione 0.3.0, branch `fase3` creato da `verify/store-msix`). Verifica di fine fase verde (vedi "Verifica di chiusura Fase 3"). Tag `v0.3.0-fase3` (locale, non pushato). Prossima: **Fase 4 — Research Engine (Normale, Profonda)**.
 
 **Fase 2 — Provider reali e API key: completata** (2026-11-21, versione 0.2.0, branch `verify/store-msix`). Verificata con un modello locale (Ollama) e con modelli cloud raggiunti dal gateway locale FREELLMAPI con la chiave dell'utente (non ancora con un endpoint `https` diretto). Verifica di fine fase del 2026-11-21 verde (vedi "Verifica di chiusura Fase 2"). Chiusa con il limite noto (decisione dell'utente del 2026-11-21): endpoint `https` diretto e adapter `anthropic` non provati dal vivo, vedi "Problemi aperti". Tag `v0.2.0-fase2`. Prossima: **Fase 3 — Documenti**.
@@ -14,6 +16,17 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 **Distribuzione firmata: Microsoft Store** (deciso il 2026-11-20 dopo il rifiuto di SignPath; ADR 006). Exe setup/portable su GitHub non firmati. Passi in "Firma del codice" → Microsoft Store. Identità Partner Center in `signing/store.yml`; installazione MSIX verificata in CI (vedi "Verifica pacchetto Microsoft Store"). **Prima dell'invio: versione ≥ 1.0.0** (vedi "Problemi aperti").
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
+
+## Modalità di studio, velocità e pulizia test (2026-11-21, sera, ADR 012)
+Fase 4 ancora aperta (problemi residui in `docs/fase4-problemi-aperti.md`). Nessuna migrazione, nessuna nuova dipendenza, nessun nuovo canale IPC.
+- **Tre modalità realmente diverse** nello stesso `messages:send` e nella stessa pipeline (`research.ts`): **Chat** (1 chiamata in streaming, nessun web, prompt "tutor" in `index.ts`); **Ricerca** (`normal`: domanda autonoma cercata così com'è, query in parallelo, ≤ 4 pagine, `passages()` sceglie le righe per radici condivise con la domanda al posto dell'estrazione via modello, risposta Markdown in streaming: 1 chiamata, 2 nei seguiti); **Ricerca profonda** (`deep`: pianificazione, estrazione, due giri, report JSON per lo studio con "## Ripasso" e analisi stabilito/incerto/inferito). Nomi in UI: Chat, Ricerca, Ricerca profonda.
+- **Studio**: azioni sotto l'ultima risposta (Approfondisci, Esempi ed esercizi, Riassunto per il ripasso) inviate in modalità Chat con tutto il contesto; la bozza nel composer non viene toccata.
+- **Router**: `extract` (e `plan`) usano il modello migliore; tolti la preferenza "cheap" e il vincolo JSON, rimasti senza uso. Test del router aggiornato.
+- **Menu**: `Menu.setApplicationMenu(null)` ora tranne che nel dev server, così anche gli E2E vedono l'interfaccia distribuita (nuovo E2E: nessun menu, barra non visibile).
+- **Test**: E2E `data-message`/`data-cite`/`data-source` rimossi dal Markdown (prova per mutazione: senza la regola fallisce); E2E tutor + azioni di studio; E2E ricerca riscritto (Ricerca: 1 sola richiesta al modello, testo visibile prima della fine; Ricerca profonda: piani per giro, estrazione, analisi ripiegata). Unit: pipeline veloce, `passages()`, deep. `e2e/theme-shots.local.spec.ts` eliminato; `real-research.local.spec.ts` tenuto come prova manuale (ora registra modello, tempo al primo testo, non si blocca sugli errori; accetta `REAL_MODE=chat`).
+- **Verifica:** `npm run lint` verde; `npm test` **277 passati**; `npm run test:e2e` **13 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` → `learnaing-0.3.2-portable.exe` (150,2 MB), `app.asar` con menu rimosso, prompt tutor e risposta veloce.
+- **Prova dal vivo** (copia dei dati reali, gateway FREELLMAPI + SearXNG locale, domanda sull'effetto fotoelettrico): Chat con `gpt-oss-120b` 4,0 s, risposta strutturata (idea di base, passi, stabilito/incerto, esempio, esercizio); Ricerca con `gpt-oss-120b` primo testo 2,5 s, totale 3,8 s, 4 fonti, 11 citazioni corrette, in italiano; Ricerca profonda 101 s, 8 fonti, due giri, ma solo con il ripiego su `qwen2.5:0.5b` perché il gateway ha esaurito i limiti (503). Prima prova invalida: copia senza `Local State` → chiave illeggibile → ripiego silenzioso sul modello da 0,5B (ora documentato in `CLAUDE.md` e tra i problemi aperti).
+- **Limiti:** Ricerca veloce senza giudizio di pertinenza (pagine fuori tema restano tra le fonti); `passages()` senza sinonimi e senza parole di 3 lettere; formule LaTeX mostrate come testo; nessuna verifica automatica delle affermazioni; Ricerca profonda con modello grande non provata dal vivo; exe non avviabile qui (Smart App Control).
 
 ## Correzioni dell'audit di sicurezza e privacy (2026-11-21)
 Metodo: audit di sicurezza e privacy sul commit `38952cb` (wip Fase 4), 25 finding (SEC-01..13, PRIV-01..12). Sette agenti Haiku, ognuno in un proprio worktree con file assegnati in esclusiva; il coordinatore ha unito e verificato. Decisioni dell'utente: PRIV-05 "locale prima"; SEC-03 rinviato alla Fase 7; PRIV-10 solo dichiarato in PRIVACY.md (nessuna opzione di cancellazione nell'app).
@@ -196,7 +209,13 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - Fuse invariati (RunAsNode, NodeOptions, NodeCliInspect disabilitati; AsarIntegrity e OnlyLoadAppFromAsar abilitati); CSP di produzione senza `unsafe`; `npm audit` invariato (6 moderate solo build), 0 nelle dipendenze runtime.
 - Criterio "le risposte citano i passaggi corretti": coperto con il provider mock (che cita sempre `[1]`) e dal test di recall (il passaggio giusto è il primo per tutte le 14 domande). **Non ancora provato con un modello reale** (Ollama o cloud): da fare a mano, vedi "Problemi aperti".
 
+## Verifica di chiusura Fase 4 (2026-11-21)
+- `npm run lint` verde; `npm test` **277 passati**; `npm run test:e2e` **13 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` verde; gitleaks dall'hook pre-commit.
+- Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
+
 ## Prossimi passi
+- Piano "Studio e Ricerca" (richiesta dell'utente del 2026-11-21), in ordine: (1) qualità e resa: formule matematiche e chimiche, tema scuro, lingua, avviso di ripiego del modello, streaming; (2) Ricerca profonda multi-agente; (3) sistema di apprendimento persistente (argomenti, capitoli, progressi, materiali).
+- Ripetere la Ricerca profonda dal vivo con un modello grande quando il gateway torna disponibile.
 - Prova a mano della Fase 3 con un modello reale: allegare un PDF/DOCX e controllare che le citazioni `[n]` puntino al passaggio giusto.
 - Facoltativo: prova dal vivo con un endpoint `https` diretto (es. OpenRouter, modelli gratuiti) e, se disponibile, con una chiave Anthropic.
 - Fase 4 — Research Engine (Normale, Profonda): `SearchProvider` (Brave/Tavily + SearXNG), fetch con SSRF guard, Readability, pipeline a stati, progressi in UI, fonti salvate per chat.

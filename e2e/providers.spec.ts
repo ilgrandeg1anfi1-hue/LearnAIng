@@ -61,7 +61,7 @@ test('the API key stays in main: never in the renderer, IPC replies, logs or fil
 
   await ask(win, 'Ciao')
   await expect(win.locator('.prose').last()).toContainText('Ciao')
-  expect(mock.requests.at(-1)).toEqual({ authorization: `Bearer ${KEY}`, model: 'mock-model' })
+  expect(mock.requests.at(-1)).toEqual({ authorization: `Bearer ${KEY}`, model: 'mock-model', system: expect.stringContaining('tutor') })
 
   // The provider echoes the key in its error: the user sees it masked.
   await ask(win, 'FAIL')
@@ -172,7 +172,9 @@ test('models are checked before use: a broken one is flagged and skipped, Automa
   const picker = win.getByRole('combobox', { name: it['chat.model'] })
   const auto = picker.locator('option').first()
   await expect(auto).toHaveText(it['chat.auto'].replace('{model}', 'mock-big'))
-  await expect(picker.locator('option', { hasText: 'mock-broken' })).toHaveText(`mock-broken · Mock (${it['models.failed']})`)
+  // A model that failed its check is not offered; the provider name only shows when two models share a name.
+  await expect(picker.locator('option', { hasText: 'mock-broken' })).toHaveCount(0)
+  await expect(picker.locator('option', { hasText: 'mock-model' })).toHaveText('mock-model')
 
   // mock-big fails before writing anything: the next candidate answers, mock-broken is never tried.
   await ask(win, 'FALLBACK domanda')
@@ -213,7 +215,7 @@ test('automatic choice follows the rules, a chat can pin a model, errors are exp
   expect(mock.requests.at(-1)?.model).toBe('mock-big')
 
   // Pin the cheaper model for this chat; it survives a restart.
-  await picker.selectOption({ label: 'mock-model · Mock' })
+  await picker.selectOption({ label: 'mock-model' })
   await ask(win, 'Seconda')
   await idle(win)
   expect(mock.requests.at(-1)?.model).toBe('mock-model')

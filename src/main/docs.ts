@@ -85,7 +85,7 @@ export function toChunks(parsed: Parsed): Part[] {
   return parsed.parts.flatMap(({ page, text }) => chunk(text).map((t) => ({ page, text: t })))
 }
 
-const STOPWORDS = new Set(
+export const STOPWORDS = new Set(
   (
     'il lo la i gli le un una uno di a da in con su per tra fra e o ma se che chi cui non si ci ne mi ti vi è sono era ' +
     'del della dei degli delle al alla ai agli alle dal dalla nel nella nei nelle sul sulla come cosa quale quali quanto quanta ' +

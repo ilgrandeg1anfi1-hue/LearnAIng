@@ -120,6 +120,6 @@ test('documents are indexed per chat and answers cite the right passage', async 
   expect(mock.requests.at(-1)?.system ?? '').not.toContain('vulcano.docx')
   await win.getByRole('button', { name: it['chat.new'] }).click()
   await ask(win, 'Quando arrivano i bombi?')
-  expect(mock.requests.at(-1)?.system).toBeUndefined()
+  expect(mock.requests.at(-1)?.system).not.toContain('<excerpt') // only the tutor's rules
   await app.close()
 })

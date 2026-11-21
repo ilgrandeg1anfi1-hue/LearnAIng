@@ -112,6 +112,11 @@ describe('fetchPage SSRF guard', () => {
     expect(otherHits).toBe(0)
   })
 
+  it.each(['file:///C:/Windows/win.ini', 'ftp://public.test/', 'http://user:pw@public.test/'])('refuses a redirect to %s', async (target) => {
+    handler = redirect(target)
+    await expect(fetchPage(`http://public.test:${port}/start`, opts)).rejects.toMatchObject({ code: 'url' })
+  })
+
   it('follows allowed redirects without sending cookies, up to a limit', async () => {
     handler = (req, res) => (req.url === '/end' ? page(res, 'arrivato') : redirect('/end')(req, res))
     expect((await fetchPage(`http://public.test:${port}/start`, opts)).body).toBe('arrivato')

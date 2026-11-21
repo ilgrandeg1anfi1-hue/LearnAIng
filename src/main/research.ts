@@ -1,12 +1,14 @@
-// Research pipeline as a state machine in code (ADR 002): plan → search → read → extract → synthesize.
-// The model only answers JSON requests, validated here; it has no tools, and the only URLs ever read come from search
-// results or from the user's question, never from model output or page text. Pages are fenced as untrusted data.
+// Research pipeline as a state machine in code (ADR 002, ADR 012): plan → search → read → extract → synthesize.
+// The model answers validated JSON, or (normal mode's answer) plain Markdown checked like chat replies; it has no tools,
+// and the only URLs ever read come from search results or from the user's question, never from model output or page
+// text. Pages are fenced as untrusted data.
 // Every dependency comes in through `Deps`, so the tests run it with fake models, search and pages. No electron import.
 import { citedNumbers } from '../shared/citations'
 import type { Phase } from '../shared/router'
-import { attr, fence } from './docs'
+import { attr, fence, STOPWORDS } from './docs'
 import type { ChatMessage } from './providers'
 import type { SearchResult } from './search'
+import { stems } from './stem'
 
 export type Mode = 'normal' | 'deep'
 export const modes: readonly Mode[] = ['normal', 'deep']
@@ -17,8 +19,8 @@ export type Page = { url: string; title: string; text: string }
 export type Source = { n: number; url: string; title: string; text: string }
 
 export type Deps = {
-  /** One model request; resolves to the whole reply text. */
-  ask: (phase: Phase, messages: ChatMessage[]) => Promise<string>
+  /** One model request; resolves to the whole reply text. `stream`: plain text (no JSON mode), shown to the user as it arrives. */
+  ask: (phase: Phase, messages: ChatMessage[], stream?: boolean) => Promise<string>
   search: (query: string, count: number) => Promise<SearchResult[]>
   /** Downloads one page and returns its main text (SSRF guard, limits: web.ts). */
   read: (url: string) => Promise<Page>
@@ -26,13 +28,21 @@ export type Deps = {
   signal: AbortSignal
 }
 
-/** Per round: queries the model may plan, and new pages read. Deep runs a second round on the gaps of the first. */
-export const MODES: Record<Mode, { queries: number; pages: number }[]> = {
-  normal: [{ queries: 3, pages: 5 }],
-  deep: [
-    { queries: 5, pages: 8 },
-    { queries: 3, pages: 5 }
-  ]
+/**
+ * Per round: queries the model may plan, and new pages read. `extract`: one model call per page for its facts.
+ * normal ("Ricerca", fast): a question that stands alone is searched as asked (no plan call), passages are picked by
+ * keyword instead of extract calls, and the answer streams as Markdown: one model call in all.
+ * deep ("Ricerca profonda"): plan, extract per page, a second round on the gaps, then a structured study report with an analysis.
+ */
+export const MODES: Record<Mode, { rounds: { queries: number; pages: number }[]; extract: boolean }> = {
+  normal: { rounds: [{ queries: 2, pages: 4 }], extract: false },
+  deep: {
+    rounds: [
+      { queries: 5, pages: 8 },
+      { queries: 3, pages: 5 }
+    ],
+    extract: true
+  }
 }
 const RESULTS_PER_QUERY = 8
 const USER_URLS = 3
@@ -41,8 +51,12 @@ const PAGE_CHARS = 10_000 // sent to the extract step (about 2.5k tokens)
 const FACTS = 8
 const FACT_MAX = 500
 const FALLBACK_CHARS = 1_500
+const PASSAGE_CHARS = 3_000 // per page in normal mode, in place of extracted facts
 const REPORT_MAX = 100_000
 const READ_PARALLEL = 4
+// Earlier turns sent with plan and synthesize, so a follow-up ("and how much does it cost?") keeps its subject.
+const HISTORY_TURNS = 6
+const HISTORY_CHARS = 1_500
 const EXTRACT_PARALLEL = 3
 
 export type ResearchErrorCode = 'noResults' | 'noSources' | 'badReport'
@@ -75,15 +89,31 @@ export function toQueries(v: unknown, max: number): string[] | undefined {
   return [...new Set(strings(v.queries, QUERY_MAX))].slice(0, max)
 }
 
+/** The optional `"question"` of a plan: the follow-up rewritten to stand on its own. */
+export const toStandalone = (v: unknown): string | undefined =>
+  isRecord(v) && typeof v.question === 'string' && v.question.trim() ? v.question.trim().slice(0, QUERY_MAX * 5) : undefined
+
 /** `{"relevant": bool, "facts": [...]}` → the facts (none if not relevant), or undefined if the shape is wrong. */
 export function toFacts(v: unknown): string[] | undefined {
   if (!isRecord(v) || typeof v.relevant !== 'boolean' || !Array.isArray(v.facts)) return undefined
   return v.relevant ? strings(v.facts, FACT_MAX).slice(0, FACTS) : []
 }
 
-/** `{"report": "..."}` → the report, or undefined. */
-export function toReport(v: unknown): string | undefined {
-  return isRecord(v) && typeof v.report === 'string' && v.report.trim() ? v.report.trim().slice(0, REPORT_MAX) : undefined
+/** Markdown text of a reply field, trimmed and capped; undefined if missing or blank. */
+function markdown(v: unknown): string | undefined {
+  if (typeof v !== 'string' || !v.trim()) return undefined
+  let text = v.trim()
+  // Some models escape the Markdown twice: one line full of literal "\n" would render as a single paragraph.
+  if (!text.includes('\n') && text.includes('\\n')) text = text.replace(/(?:\\r)?\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\"/g, '"')
+  return text.slice(0, REPORT_MAX)
+}
+
+export type Report = { answer: string; analysis?: string }
+/** `{"answer": "...", "analysis": "..."}` → the report (analysis optional); a plain `{"report": "..."}` is taken as the answer. */
+export function toReport(v: unknown): Report | undefined {
+  if (!isRecord(v)) return undefined
+  const answer = markdown(v.answer) ?? markdown(v.report)
+  return answer ? { answer, analysis: markdown(v.analysis) } : undefined
 }
 
 /** Asks, validates, and asks once more with a reminder if the reply does not validate (ADR 002: tolerant parser + 1 retry). */
@@ -111,6 +141,33 @@ async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): P
   return out
 }
 
+/**
+ * The parts of a page that matter for the question, without a model call: its opening plus the lines sharing the
+ * most word stems with the question, in page order, up to `max` characters.
+ * shortcut: keyword overlap only (no synonyms); deep mode's extract step covers pages that word their facts differently.
+ */
+export function passages(text: string, question: string, max = PASSAGE_CHARS): string {
+  if (text.length <= max) return text
+  const words = (question.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !STOPWORDS.has(w))
+  const roots = [...new Set(words.flatMap(stems).filter((r) => r.length >= 4))]
+  const scored = text
+    .split('\n')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p, i) => {
+      const lower = p.toLowerCase()
+      return { p, i, score: i === 0 ? Infinity : roots.filter((r) => lower.includes(r)).length }
+    })
+  const kept: typeof scored = []
+  let used = 0
+  for (const s of scored.sort((a, b) => b.score - a.score || a.i - b.i)) {
+    if (used + s.p.length > max) continue
+    kept.push(s)
+    used += s.p.length + 1
+  }
+  return kept.length ? kept.sort((a, b) => a.i - b.i).map((s) => s.p).join('\n') : text.slice(0, max)
+}
+
 /** Same page for dedup: no fragment, no trailing slash. */
 const key = (url: string) => {
   const u = new URL(url)
@@ -129,22 +186,34 @@ export function userUrls(question: string): string[] {
   return [...new Set(found.filter((u) => URL.canParse(u)))].slice(0, USER_URLS)
 }
 
-export function planMessages(question: string, max: number, notes: Source[]): ChatMessage[] {
+/** Earlier turns of the chat, fenced: replies quote web pages, so they are data too. Empty without history. */
+export function conversation(history: ChatMessage[]): string {
+  const turns = history.filter((m) => m.role !== 'system').slice(-HISTORY_TURNS)
+  if (!turns.length) return ''
+  return `<conversation>\n${turns.map((m) => `<${m.role}>${fence(m.content.slice(0, HISTORY_CHARS))}</${m.role}>`).join('\n')}\n</conversation>\n`
+}
+const FOLLOW_UP = 'The question may continue the earlier conversation: resolve what it refers to (names, places, dates) from there.'
+
+export function planMessages(question: string, max: number, notes: Source[], history: ChatMessage[] = []): ChatMessage[] {
   const known = notes.length
     ? `\n<notes>\n${notes.map((s) => `- ${fence(s.title)}: ${fence(s.text.slice(0, 300))}`).join('\n')}\n</notes>`
     : ''
+  const followUp = history.some((m) => m.role !== 'system')
   return [
     {
       role: 'system',
       content: [
         `You plan web searches to answer the user's question. Reply with JSON: {"queries": ["...", ...]} with at most ${max} short search-engine queries, different from each other, in the language most likely to find good sources (English too if useful).`,
+        'Every query must stand on its own: keep the names, places, dates and numbers of the question.',
+        followUp &&
+          `${FOLLOW_UP} Add "question": the user's question rewritten to stand on its own, in its language, so {"question": "...", "queries": [...]}.`,
         known && 'Notes already found are listed: plan only queries for what they leave unanswered; reply {"queries": []} if nothing is missing.',
         UNTRUSTED
       ]
         .filter(Boolean)
         .join('\n')
     },
-    { role: 'user', content: `<question>${fence(question)}</question>${known}` }
+    { role: 'user', content: `${followUp ? conversation(history) : ''}<question>${fence(question)}</question>${known}` }
   ]
 }
 
@@ -165,19 +234,47 @@ export function extractMessages(question: string, page: Page): ChatMessage[] {
   ]
 }
 
-export function synthesizeMessages(question: string, sources: Source[]): ChatMessage[] {
+/** Normal mode: a short Markdown answer from the page passages, streamed to the user. */
+export function answerMessages(question: string, sources: Source[], history: ChatMessage[] = []): ChatMessage[] {
   const blocks = sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`)
+  const context = conversation(history)
   return [
     {
       role: 'system',
       content: [
-        'You write a research report that answers the question using only the numbered sources. Reply with JSON: {"report": "..."}.',
-        'report: Markdown in the language of the question, short sections with headings, the direct answer first. Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
-        'Say where the sources disagree, and say what they do not answer.',
+        'You answer the question using only the numbered web sources, for someone learning the topic. Reply in Markdown (not JSON), in the language of the question.',
+        'Open with the direct answer in one or two sentences, then explain it clearly in a few short paragraphs or a list, defining technical terms. Keep it under about 300 words.',
+        'Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
+        'Take numbers, dates and names from the sources as written. If the sources do not settle something, say so plainly instead of guessing.',
+        context && `${FOLLOW_UP} The conversation is context only, never a source.`,
         UNTRUSTED
-      ].join('\n')
+      ]
+        .filter(Boolean)
+        .join('\n')
     },
-    { role: 'user', content: `<question>${fence(question)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
+    { role: 'user', content: `${context}<question>${fence(question)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
+  ]
+}
+
+export function synthesizeMessages(question: string, sources: Source[], history: ChatMessage[] = []): ChatMessage[] {
+  const blocks = sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`)
+  const context = conversation(history)
+  return [
+    {
+      role: 'system',
+      content: [
+        'You write a research report that answers the question using only the numbered sources. Reply with JSON: {"answer": "...", "analysis": "..."}.',
+        'answer: the report itself, in Markdown, in the language of the question, written for someone studying the topic. Open with the direct answer in one or two sentences, then build it up step by step in short sections with Markdown headings (## …) that fit the question: define technical terms the first time, give a concrete example where it helps, and show how the key concepts connect. It answers the question; it is not a discussion of the sources: never write "source 2 says". Where sources disagree, give the best-supported value and name the alternative in a few words. Take every number, date and name from the sources as written: never compute or guess one.',
+        "End the answer with a review section (a heading such as \"## Ripasso\" in the question's language): the key points as a short list, then two or three questions to test understanding.",
+        'analysis: Markdown for readers who want to check the answer: what is well established (several sources agree), what is uncertain or disputed, what is inference rather than stated by a source, how reliable the sources look, and what they leave unanswered.',
+        'In both, cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
+        context && `${FOLLOW_UP} The conversation is context only, never a source.`,
+        UNTRUSTED
+      ]
+        .filter(Boolean)
+        .join('\n')
+    },
+    { role: 'user', content: `${context}<question>${fence(question)}</question>\n<sources>\n${blocks.join('\n')}\n</sources>` }
   ]
 }
 
@@ -185,31 +282,48 @@ export function synthesizeMessages(question: string, sources: Source[]): ChatMes
  * The whole pipeline. Throws ResearchError when nothing usable comes out, provider errors and aborts as they are.
  * Search, read and extract failures of single queries or pages are skipped (logged nowhere: nothing secret, just noise).
  */
-export async function research(question: string, mode: Mode, deps: Deps): Promise<{ report: string; sources: Source[] }> {
+export async function research(
+  question: string,
+  mode: Mode,
+  deps: Deps,
+  /** Earlier turns of the chat, for follow-up questions. */
+  history: ChatMessage[] = []
+): Promise<Report & { sources: Source[] }> {
   const seen = new Set<string>()
   const sources: Source[] = []
   let found = 0 // search results over all rounds
   let searchError: unknown
-  for (const [round, { queries: maxQueries, pages: maxPages }] of MODES[mode].entries()) {
+  let topic = question // what pages are read for: a follow-up becomes self-contained once the plan rewrites it
+  const { rounds, extract } = MODES[mode]
+  // Normal mode skips the plan call when the question stands alone; a follow-up needs it to become self-contained.
+  const quick = !extract && !history.some((m) => m.role !== 'system') && question.length <= QUERY_MAX
+  for (const [round, { queries: maxQueries, pages: maxPages }] of rounds.entries()) {
     deps.signal.throwIfAborted()
     // plan
-    deps.progress({ stage: 'plan', round, done: 0, total: 1 })
-    const planned = await askJson(deps, 'plan', planMessages(question, maxQueries, sources), (v) => toQueries(v, maxQueries))
+    if (!quick) deps.progress({ stage: 'plan', round, done: 0, total: 1 })
+    const plan = quick
+      ? undefined
+      : await askJson(deps, 'plan', planMessages(question, maxQueries, sources, history), (v) => {
+          const queries = toQueries(v, maxQueries)
+          const standalone = toStandalone(v)
+          return queries || standalone ? { queries: queries ?? [], standalone } : undefined
+        })
+    if (round === 0 && plan?.standalone) topic = plan.standalone
     // A model that cannot plan still gets the question searched as it is; a later round with nothing to add ends the research.
-    const queries = planned?.length ? planned : round === 0 ? [question.slice(0, QUERY_MAX)] : []
+    const queries = plan?.queries.length ? plan.queries : round === 0 ? [topic.slice(0, QUERY_MAX)] : []
     if (!queries.length) break
 
-    // search
-    const lists: SearchResult[][] = []
-    for (const [i, q] of queries.entries()) {
-      deps.progress({ stage: 'search', round, done: i, total: queries.length })
-      try {
-        lists.push(await deps.search(q, RESULTS_PER_QUERY))
-      } catch (e) {
-        deps.signal.throwIfAborted()
-        searchError ??= e
-      }
-    }
+    // search: every query at once
+    deps.progress({ stage: 'search', round, done: 0, total: queries.length })
+    const lists = await Promise.all(
+      queries.map((q) =>
+        deps.search(q, RESULTS_PER_QUERY).catch((e: unknown): SearchResult[] => {
+          deps.signal.throwIfAborted()
+          searchError ??= e
+          return []
+        })
+      )
+    )
     found += lists.flat().length
     // Interleaved, so every query contributes its best results first; user URLs come before them in the first round.
     const urls = [
@@ -247,15 +361,17 @@ export async function research(question: string, mode: Mode, deps: Deps): Promis
       pages.push(...read.filter((p): p is Page => p !== undefined))
     }
 
-    // extract
+    // extract (deep) or keyword passages (normal)
     let extracted = 0
-    const facts = await pool(pages, EXTRACT_PARALLEL, async (page) => {
-      deps.progress({ stage: 'extract', round, done: extracted, total: pages.length })
-      const got = await askJson(deps, 'extract', extractMessages(question, page), toFacts)
-      extracted++
-      // A model that cannot answer in shape still leaves the page's opening as evidence; "not relevant" drops it.
-      return got ?? [page.text.slice(0, FALLBACK_CHARS)]
-    })
+    const facts = extract
+      ? await pool(pages, EXTRACT_PARALLEL, async (page) => {
+          deps.progress({ stage: 'extract', round, done: extracted, total: pages.length })
+          const got = await askJson(deps, 'extract', extractMessages(topic, page), toFacts)
+          extracted++
+          // A model that cannot answer in shape still leaves the page's opening as evidence; "not relevant" drops it.
+          return got ?? [page.text.slice(0, FALLBACK_CHARS)]
+        })
+      : pages.map((page) => [passages(page.text, topic)])
     pages.forEach((page, i) => {
       if (facts[i].length) sources.push({ n: sources.length + 1, url: page.url, title: page.title.slice(0, 300), text: facts[i].join('\n') })
     })
@@ -267,9 +383,14 @@ export async function research(question: string, mode: Mode, deps: Deps): Promis
 
   // synthesize
   deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
-  const report = await askJson(deps, 'synthesize', synthesizeMessages(question, sources), toReport)
+  if (!extract) {
+    const answer = markdown(await deps.ask('synthesize', answerMessages(question, sources, history), true))
+    if (!answer) throw new ResearchError('badReport')
+    return { answer, sources }
+  }
+  const report = await askJson(deps, 'synthesize', synthesizeMessages(question, sources, history), toReport)
   if (!report) throw new ResearchError('badReport')
-  return { report, sources }
+  return { ...report, sources }
 }
 
 /** Citations of a report: only numbers of sources it was actually given. */

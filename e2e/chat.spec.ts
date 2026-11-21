@@ -117,3 +117,40 @@ test('model output is rendered as sanitized markdown', async () => {
   expect(await win.evaluate(() => (window as unknown as Record<string, unknown>).__xss)).toBeUndefined()
   await app.close()
 })
+
+test("the model cannot forge the app's own data attributes", async () => {
+  const { app, win } = await launch(test.info().outputPath('data'))
+  await addMockProvider(win, mock.url)
+  // The mock echoes the message: the reply carries a fake citation button aimed at another message's evidence.
+  await win.getByRole('textbox', { name: it['composer.label'] }).fill('<p data-message="1" data-cite="1" data-source="Falso" title="t">finto</p>')
+  await win.getByRole('button', { name: it['composer.send'] }).click()
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  const forged = win.locator('.prose').last().getByText('finto')
+  await expect(forged).toHaveAttribute('title', 't') // sanitized, not dropped: only the app's attributes go
+  for (const name of ['data-message', 'data-cite', 'data-source']) await expect(forged).not.toHaveAttribute(name, /.*/)
+  await expect(win.locator('.prose [data-message], .prose [data-cite], .prose [data-source]')).toHaveCount(0)
+  await app.close()
+})
+
+test('no application menu; chat replies follow the tutor rules and study actions keep the context', async () => {
+  const { app, win } = await launch(test.info().outputPath('data'))
+  // The shipped UI: no File/Edit/View/Window bar (only the dev server keeps it).
+  expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu())).toBeNull()
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMenuBarVisible())).toBe(false)
+
+  await addMockProvider(win, mock.url)
+  await win.getByRole('textbox', { name: it['composer.label'] }).fill('Che cos’è la mitosi?')
+  await win.getByRole('button', { name: it['composer.send'] }).click()
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  expect(mock.requests.at(-1)?.system).toContain('tutor of a study app')
+
+  const study = win.getByRole('group', { name: it['study.label'] })
+  await win.getByRole('textbox', { name: it['composer.label'] }).fill('bozza')
+  await study.getByRole('button', { name: it['study.review'] }).click()
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(win.locator('.message.user .bubble').last()).toHaveText(it['study.reviewPrompt'])
+  await expect(win.getByRole('textbox', { name: it['composer.label'] })).toHaveValue('bozza') // the draft is left alone
+  await expect(win.locator('.message.assistant')).toHaveCount(2)
+  await expect(study).toBeVisible() // offered again under the new answer
+  await app.close()
+})

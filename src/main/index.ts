@@ -10,7 +10,7 @@ import { ranked, type Phase } from '../shared/router'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
-import { modes, research, ResearchError, type Mode, type Source } from './research'
+import { modes, research, ResearchError, type Mode, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
 import { fetchPage, readable } from './web'
@@ -94,6 +94,19 @@ const REWRITE_TIMEOUT_S = 15
 // shortcut: one limit for both modes and every model, raise it if deep research on slow local models gets cut off.
 const RESEARCH_TIMEOUT_S = 1800
 const RESEARCH_MAX_TOKENS: Partial<Record<Phase, number>> = { plan: 2_048, extract: 4_096 }
+// Per model request of a research: past it, the next candidate is tried. The report of a deep research is the longest one.
+// shortcut: same limits for every phase, raise LOCAL_ASK_TIMEOUT_S if big local models get cut off writing the report.
+const ASK_TIMEOUT_S = 180
+const LOCAL_ASK_TIMEOUT_S = 300
+/** Chat mode: how the model teaches. Research answers carry their own rules (research.ts). */
+const TUTOR = [
+  'You are the tutor of a study app: help the user understand and remember, not just get an answer. Reply in the language of the user.',
+  'Match the length to the request: a quick question gets a short, direct answer. For a topic: start from the core idea in plain words, then add detail step by step, defining each technical term the first time.',
+  'Organize longer answers with short Markdown headings or lists, and link the topic to related concepts, including ones met earlier in this conversation.',
+  'Keep apart what is well established, what is debated or uncertain, and what is your own inference, and say which is which. Never invent sources, quotes or figures; if you are not sure, say so.',
+  'Give a concrete example when it helps. Exercises: graded, with the solutions at the end. Review material: key points, links between them, and a few self-test questions.',
+  'For current facts you cannot know, suggest the Research mode.'
+].join('\n')
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
@@ -212,10 +225,11 @@ const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip =
  * to the router's choice for its phase (the next candidate if one fails). Progress goes to the renderer as `research:progress`.
  */
 async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents) {
+  const history = listMessages(db, chatId).map(({ role, content }) => ({ role, content }))
   const engine = getSearchEngine(db)
   if (!engine) throw new Error(t('research.noEngine'))
   const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
-  const ask = async (phase: Phase, messages: ChatMessage[]) => {
+  const ask = async (phase: Phase, messages: ChatMessage[], stream = false) => {
     const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
     const pinned = enabled.find((m) => m.id === pinnedId)
     const fit = ranked(enabled, phase)
@@ -224,19 +238,29 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     let last: unknown
     for (const model of candidates) {
       let empty = false
+      let text = ''
+      // One stuck request (a gateway that never answers) must not hold the whole research until its overall limit.
+      const seconds = model.local ? LOCAL_ASK_TIMEOUT_S : ASK_TIMEOUT_S
+      const attempt = AbortSignal.timeout(seconds * 1000)
       try {
         const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
         const maxTokens = RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS
-        let text = ''
-        for await (const delta of p.stream(messages, { model: model.name, json: model.json, maxTokens, signal })) text += delta
+        const options = { model: model.name, json: model.json && !stream, maxTokens, signal: AbortSignal.any([signal, attempt]) }
+        for await (const delta of p.stream(messages, options)) {
+          text += delta
+          // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
+          if (stream && !wc.isDestroyed()) wc.send('messages:delta', chatId, delta)
+        }
         if (text) return text
         empty = true
         throw new Error(t('provider.empty'))
       } catch (e) {
         if (signal.aborted) throw e
-        last = explain(e)
+        last = attempt.aborted ? new Error(t('models.checkTimeout', { seconds: String(seconds) })) : explain(e)
         // Only failures of the model itself flag it, as in chat.
         if (empty || (e instanceof ProviderError && MODEL_FAILURES.includes(e.code))) setModelCheck(db, model.id, messageOf(last))
+        // Not retried once part of the answer was shown, as in chat: the next model's text would be appended to it.
+        if (stream && text) throw last
       }
     }
     throw last
@@ -246,13 +270,15 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
     search: (query, count) => search.search(query, count, signal),
     read: async (url) => {
       const page = await fetchPage(url, { signal, allowed: pageAllowed })
-      return { url: page.url, ...(await readable(page)) }
+      // Stop must not wait for the reader (up to READABLE_TIMEOUT_MS): its worker ends on its own timer.
+      const stopped = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      return { url: page.url, ...(await Promise.race([readable(page), stopped])) }
     },
     progress: (p) => {
       if (!wc.isDestroyed()) wc.send('research:progress', chatId, p)
     },
     signal
-  })
+  }, history)
 }
 
 function provider(id: number) {
@@ -327,7 +353,8 @@ app.on('before-quit', () => {
 
 app.whenReady().then(() => {
   if (!gotLock) return // second instance: quitting, must not open the database
-  if (app.isPackaged) Menu.setApplicationMenu(null) // dev keeps the default menu for DevTools
+  // No File/Edit/View/Window menu bar: only the dev server keeps the default menu (for DevTools). E2E runs see the shipped UI.
+  if (!devUrl) Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
   // The app downloads nothing: a `download` link in model output must not save files behind the link confirmation.
@@ -347,6 +374,11 @@ app.whenReady().then(() => {
     return
   }
   nativeTheme.themeSource = settings().theme
+  // The window's own background shows while resizing and between paints: it follows the theme, not just the startup one.
+  // 'updated' fires both when the user picks a theme and when Windows switches (theme "System").
+  nativeTheme.on('updated', () => {
+    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff')
+  })
 
   handle('app:version', (a) => a.length === 0, () => app.getVersion())
   handle('chats:list', (a) => a.length === 0, () => listChats(db))
@@ -383,7 +415,7 @@ app.whenReady().then(() => {
         const controller = new AbortController()
         const timeout = AbortSignal.timeout(RESEARCH_TIMEOUT_S * 1000)
         running.set(id, controller)
-        let result: { report: string; sources: Source[] }
+        let result: Report & { sources: Source[] }
         try {
           const signal = AbortSignal.any([controller.signal, timeout])
           result = await runResearch(id, content as string, mode as Mode, chat.model_id, signal, sender as WebContents)
@@ -396,7 +428,16 @@ app.whenReady().then(() => {
         }
         if (!getChat(db, id)) return null // chat deleted meanwhile
         // Model output is checked: only numbers of sources it was actually given become citations.
-        const { report, sources } = result
+        const { answer, analysis, sources } = result
+        // The answer first; the check of its sources stays folded until opened. marked keeps Markdown between the HTML lines.
+        const report = analysis ? `${answer}
+
+<details>
+<summary>${t('research.analysis')}</summary>
+
+${analysis}
+
+</details>` : answer
         const citations = citedNumbers(report)
           .filter((n) => n >= 1 && n <= sources.length)
           .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
@@ -429,8 +470,9 @@ app.whenReady().then(() => {
         // The chat's documents: the best chunks for this question go first as numbered, fenced excerpts.
         const hits = await retrieve(db, id, content as string, saved, rewrite, EXCERPTS)
         excerpts = hits.map(({ document, page, text }) => ({ document, page, text }))
+        // One system message: the excerpts (if any) first, so the documents rule stays on top, then the tutor's way of teaching.
         const history = [
-          ...(excerpts.length ? [{ role: 'system' as const, content: excerptsPrompt(excerpts) }] : []),
+          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR].filter(Boolean).join('\n\n') },
           ...saved.map(({ role, content }) => ({ role, content })),
           { role: 'user' as const, content: content as string }
         ]

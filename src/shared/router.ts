@@ -12,14 +12,18 @@ export type Routable = {
   checked_at: number | null
   check_error: string | null
 }
-type Rule = { prefer: 'best' | 'cheap'; json?: boolean; minContext?: number }
+type Rule = { minContext?: number }
 
 /** What each phase needs: `chat` for plain chat, the others for the research pipeline (src/main/research.ts). */
 export const rules = {
-  chat: { prefer: 'best' },
-  plan: { prefer: 'cheap', json: true },
-  extract: { prefer: 'cheap', json: true },
-  synthesize: { prefer: 'best', minContext: 32_000 }
+  chat: {},
+  // Same model as chat and report: one short call per round, and a weak planner drops the question's details
+  // (seen: a 0.5B model lost the year). No JSON-mode requirement: the reply is parsed from text anyway.
+  plan: {},
+  // Deep research only (normal research picks passages without a model). Was "cheap + JSON": with a local gateway every
+  // cloud model counts as free, and the tie went to a 0.5B model whose facts were poor. Quality over cost (ADR 012).
+  extract: {},
+  synthesize: { minContext: 32_000 }
 } satisfies Record<string, Rule>
 export type Phase = keyof typeof rules
 
@@ -30,9 +34,8 @@ const unchecked = (m: Routable) => Number(m.checked_at === null)
 
 /**
  * Candidates for a phase, best first: enabled models that meet its needs (unknown context passes) and did not
- * fail their last check. Models that answered their last check come before unchecked ones, then:
- * "cheap" → lowest price, unknown prices last;
- * "best" → cloud before local, then highest price, then largest context (price as the proxy for capability).
+ * fail their last check. Models that answered their last check come before unchecked ones, then cloud before local,
+ * then highest price, then largest context (price as the proxy for capability).
  * Ties keep registry order.
  * `hasDocuments` (chat with private documents): while a usable local model exists, only local models are candidates,
  * so history and excerpts never reach the cloud. Without one, the rules above apply unchanged.
@@ -41,15 +44,15 @@ export function ranked<T extends Routable>(models: T[], phase: Phase, hasDocumen
   const rule: Rule = rules[phase]
   const fit = models.filter(
     (m) =>
-      m.enabled && m.check_error === null && (!rule.json || m.json) && (!rule.minContext || m.context === null || m.context >= rule.minContext)
+      m.enabled && m.check_error === null && (!rule.minContext || m.context === null || m.context >= rule.minContext)
   )
   const local = fit.filter((m) => m.local)
   return (hasDocuments && local.length ? local : fit).sort(
     (a, b) =>
       compare(unchecked(a), unchecked(b)) ||
-      (rule.prefer === 'cheap'
-        ? compare(price(a) ?? Infinity, price(b) ?? Infinity)
-        : compare(Number(a.local), Number(b.local)) || compare(price(b) ?? -1, price(a) ?? -1) || compare(b.context ?? 0, a.context ?? 0))
+      compare(Number(a.local), Number(b.local)) ||
+      compare(price(b) ?? -1, price(a) ?? -1) ||
+      compare(b.context ?? 0, a.context ?? 0)
   )
 }
 

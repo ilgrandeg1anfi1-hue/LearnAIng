@@ -2,7 +2,18 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
-## [Non rilasciato]
+## [0.4.0-fase4] - 2026-11-21
+### Aggiunto
+- Research Engine: ricerca web con SearXNG o Brave (`search.ts`), lettura delle pagine con SSRF guard e Readability in worker (`web.ts`), pipeline a stati con avanzamento in UI e fonti salvate con la chat (`research.ts`, ADR 002).
+- Tre modalità di studio distinte (ADR 012): **Chat** (risposta immediata del tutor, senza web), **Ricerca** (veloce: una sola chiamata al modello, risposta breve in streaming con fonti), **Ricerca profonda** (due giri, estrazione per pagina, report strutturato con sezione di ripasso e analisi delle fonti).
+- Chat come tutor: spiegazioni progressive, termini definiti, collegamenti tra concetti, distinzione tra fatti stabiliti, incerti e inferenze, esempi ed esercizi con soluzioni.
+- Azioni di studio sotto l'ultima risposta: Approfondisci, Esempi ed esercizi, Riassunto per il ripasso (mantengono il contesto della conversazione).
+
+### Modificato
+- Ricerca: domande autonome cercate senza pianificazione, query in parallelo, massimo 4 pagine, passaggi scelti per parole chiave invece che dal modello, risposta in streaming. Dal vivo: primo testo a ~2,5 s, risposta completa in ~4 s (prima 1–2 minuti).
+- Router: pianificazione ed estrazione usano il modello migliore (non più il più economico con JSON, che con un gateway locale finiva su un modello da 0,5B).
+- Nessuna barra dei menu (File, Modifica, Visualizza, Finestra) anche nelle esecuzioni non impacchettate; resta solo nel dev server.
+
 ### Sicurezza
 - SEC-01: Readability gira in un worker thread con timeout di 15 s e limite di memoria; una pagina che non si legge in tempo viene saltata invece di bloccare l'app.
 - SEC-02: nell'app impacchettata niente menu predefinito di Electron; DevTools e tasti di ricarica (F5, F12, Ctrl+R, Ctrl+Shift+I/J/C) bloccati.
@@ -23,6 +34,10 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 - PRIV-05: nelle chat con documenti "Automatico" usa solo modelli locali se ne esiste uno utilizzabile, senza ripiegare sul cloud.
 - PRIV-09: `PORTABLE_EXECUTABLE_DIR` accettata solo con `PORTABLE_EXECUTABLE_FILE` coerente ed esistente.
 - PRIV-12: dettagli d'errore di provider e motori di ricerca senza query string e fragment, tagliati a 200 caratteri.
+
+### Limiti noti
+- Formule LaTeX mostrate come testo; "Automatico" ripiega su un altro modello senza avvisare; nessuna verifica automatica delle affermazioni.
+- Ricerca profonda non provata dal vivo con un modello grande (gateway esaurito); Brave non provato dal vivo. Dettagli in `docs/fase4-problemi-aperti.md`.
 
 ## [0.3.2] - 2026-11-21
 ### Aggiunto

@@ -26,10 +26,12 @@ describe('route', () => {
     expect(route([local], 'chat')?.name).toBe('llama-local')
   })
 
-  it('extract needs JSON and prefers the cheapest, local first, unknown prices last', () => {
-    expect(route([unknownCloud, bigCloud, cheapCloud, local], 'extract')?.name).toBe('llama-local')
-    expect(route([unknownCloud, bigCloud, cheapCloud], 'extract')?.name).toBe('mini')
-    expect(route([bigCloud], 'extract')).toBeUndefined()
+  it('plan and extract use the best model, JSON mode not required (a small local model lost details)', () => {
+    for (const phase of ['plan', 'extract'] as const) {
+      expect(route([local, unknownCloud, bigCloud, cheapCloud], phase)?.name).toBe('flagship')
+      expect(route([local, cheapCloud], phase)?.name).toBe('mini')
+      expect(route([local], phase)?.name).toBe('llama-local')
+    }
   })
 
   it('synthesize excludes contexts known to be too small, keeps unknown ones', () => {
