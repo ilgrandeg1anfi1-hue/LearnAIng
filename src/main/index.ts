@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
-import { presets } from '../shared/presets'
+import { presets, searchPresets } from '../shared/presets'
 import { ranked, type Phase } from '../shared/router'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
@@ -19,6 +19,7 @@ import {
   isApiKey,
   isExternalUrl,
   isId,
+  isLinkLocal,
   isModelMeta,
   isProviderInput,
   isPublicAddress,
@@ -27,6 +28,7 @@ import {
   isText,
   isTrustedSender,
   keyAllowed,
+  needsConfirmation,
   type ModelMeta,
   type ProviderInput,
   type SearchInput,
@@ -167,6 +169,27 @@ async function searchKey(): Promise<string | undefined> {
   } catch {
     throw new Error(t('provider.keyUnreadable'))
   }
+}
+
+/**
+ * Before an endpoint is saved: cloud metadata addresses are refused; any host that is not loopback or an exact preset
+ * needs the user's OK in a native dialog (the renderer cannot click it). Cancel rejects the IPC call.
+ */
+async function checkEndpoint(endpoint: string, presetUrls: string[], sender: WebContents): Promise<void> {
+  if (isLinkLocal(endpoint)) throw new Error(t('endpoint.linkLocal'))
+  if (!needsConfirmation(endpoint, presetUrls)) return
+  const url = new URL(endpoint)
+  const win = BrowserWindow.fromWebContents(sender)
+  const options = {
+    type: 'question' as const,
+    buttons: [t('common.cancel'), t('endpoint.allow')],
+    defaultId: 0,
+    cancelId: 0,
+    message: t('endpoint.confirm', { host: url.host }),
+    detail: t('endpoint.detail', { url: url.href })
+  }
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options))
+  if (response !== 1) throw new Error(t('endpoint.denied'))
 }
 
 // Unpackaged E2E runs serve their fake pages from 127.0.0.1; a packaged app reads only public addresses.
@@ -470,7 +493,11 @@ app.whenReady().then(() => {
 
   handle('search:get', (a) => a.length === 0, () => getSearchEngine(db))
   // Changing the engine drops its key (see setSearchEngine): a key never goes to an endpoint it was not entered for.
-  handle('search:set', (a) => a.length === 1 && (a[0] === null || isSearchInput(a[0])), (input) => setSearchEngine(db, input as SearchInput | null))
+  handle('search:set', (a) => a.length === 1 && (a[0] === null || isSearchInput(a[0])), async (input, sender) => {
+    const engine = input as SearchInput | null
+    if (engine) await checkEndpoint(engine.base_url, Object.values(searchPresets).map((p) => p.base_url), sender as WebContents)
+    setSearchEngine(db, engine)
+  })
   // One-way, like the providers' keys.
   handle('search:setKey', (a) => a.length === 1 && (a[0] === null || isApiKey(a[0])), async (key) => {
     const engine = getSearchEngine(db)
@@ -481,7 +508,10 @@ app.whenReady().then(() => {
     setSearchKey(db, await safeStorage.encryptStringAsync(key as string))
   })
   handle('providers:list', (a) => a.length === 0, () => listProviders(db))
-  handle('providers:create', (a) => a.length === 1 && isProviderInput(a[0]), (input) => createProvider(db, input as ProviderInput))
+  handle('providers:create', (a) => a.length === 1 && isProviderInput(a[0]), async (input, sender) => {
+    await checkEndpoint((input as ProviderInput).base_url, presets.map((p) => p.base_url), sender as WebContents)
+    return createProvider(db, input as ProviderInput)
+  })
   handle('providers:delete', (a) => a.length === 1 && isId(a[0]), (id) => deleteProvider(db, id as number))
   // One-way: the key comes in here and is never sent back (the renderer only sees `has_key`).
   handle(
