@@ -5,6 +5,7 @@
 // deep ("Ricerca profonda"): a lead model splits the question into angles; one agent per angle searches, reads and
 // extracts facts in parallel; facts are merged and deduplicated in code; the lead reviews them for gaps, contradictions
 // and claims to check; a second wave of agents covers those; the report streams as Markdown; numbers are checked in code.
+// Both modes end with the verification of the answer (verify.ts): claims, their kind, quotes checked against the pages.
 // Every dependency comes in through `Deps`, so the tests run it with fake models, search and pages. No electron import.
 import { CITATION, citedNumbers } from '../shared/citations'
 import { ANALYSIS_MARK, stripThinking } from '../shared/reply'
@@ -13,11 +14,12 @@ import { attr, fence, STOPWORDS } from './docs'
 import type { ChatMessage } from './providers'
 import type { SearchResult } from './search'
 import { stems } from './stem'
+import { CLAIMS_MAX as VERIFY_CLAIMS, CONFLICTS_MAX, toEvidence, type Evidence } from './verify'
 
 export type Mode = 'normal' | 'deep'
 export const modes: readonly Mode[] = ['normal', 'deep']
 /** `explore`: deep mode's agents at work (done/total = angles finished); `review`: the lead checks what they found. */
-export type Stage = 'plan' | 'search' | 'read' | 'extract' | 'explore' | 'review' | 'synthesize'
+export type Stage = 'plan' | 'search' | 'read' | 'extract' | 'explore' | 'review' | 'synthesize' | 'verify'
 export type Progress = { stage: Stage; round: number; done: number; total: number }
 export type Page = { url: string; title: string; text: string }
 /** A source of the report: [n] in the text is sources[n - 1]. `text` = what was taken from the page. */
@@ -166,8 +168,9 @@ function markdown(v: string): string | undefined {
 /**
  * `unchecked`: numbers the answer cites to sources that do not contain them (see `unsupportedNumbers`).
  * `angles`: what deep mode's agents explored, shown in the analysis.
+ * `evidence`: the checked claims and contradictions of the answer; none if the verification step gave no usable reply.
  */
-export type Report = { answer: string; analysis?: string; unchecked: string[]; angles: string[] }
+export type Report = { answer: string; analysis?: string; unchecked: string[]; angles: string[]; evidence: Evidence }
 
 /** A streamed deep report → the answer and the analysis after ANALYSIS_MARK (a "## " heading may stand in for a lost mark). */
 export function splitReport(text: string): { answer: string; analysis?: string } | undefined {
@@ -444,6 +447,40 @@ export function reportMessages(question: string, sources: Source[], conflicts: s
   ]
 }
 
+/**
+ * Both modes, after the answer: its claims, each with its kind and, for every source it relies on, the passage copied
+ * from that source; and the passages of sources that contradict each other. Checked in code (verify.ts).
+ * `sources[i].text` must be the pages' own words here, not extracted facts.
+ */
+export function verifyMessages(report: string, sources: Source[]): ChatMessage[] {
+  return [
+    {
+      role: 'system',
+      content: [
+        'You check a research report against its numbered sources. Reply with JSON: {"claims": [{"text": "...", "kind": "fact|hypothesis|uncertain", "cites": [{"n": 1, "quote": "..."}]}], "conflicts": [{"note": "...", "sides": [{"n": 1, "quote": "..."}, {"n": 2, "quote": "..."}]}]}.',
+        `claims: up to ${VERIFY_CLAIMS} relevant claims of the report, in its order: every statement of fact a reader could check (numbers, dates, names, causes, definitions), one per item, in the report's words and language. Skip headings, review questions and generic sentences.`,
+        'kind: "fact" if the sources state it as established; "hypothesis" if it is a conjecture, interpretation, forecast or the report\'s own inference; "uncertain" if the sources hedge, disagree or barely touch it.',
+        'cites: for each source that backs the claim (first those the report cites for it), "quote" is one or two sentences copied character by character from that source: no paraphrase, no translation, no added words; "..." only to skip words. A claim no source backs has an empty cites list. Never use a number that is not one of the sources.',
+        `conflicts: up to ${CONFLICTS_MAX} points where sources contradict each other (different numbers or dates for the same thing, opposite statements): "note" says in one line what differs, "sides" quotes each source as above. Empty list if none.`,
+        UNTRUSTED
+      ].join('\n')
+    },
+    { role: 'user', content: `<report>\n${fence(report)}\n</report>\n<sources>\n${sourceBlocks(sources)}\n</sources>` }
+  ]
+}
+
+/** The verification step; no usable reply → no claims (the app says so), the answer stays. `pages[n - 1]`: source n as downloaded. */
+async function verify(deps: Deps, answer: string, shown: Source[], pages: string[]): Promise<Evidence> {
+  deps.progress({ stage: 'verify', round: 0, done: 0, total: 1 })
+  try {
+    return (await askJson(deps, 'synthesize', verifyMessages(answer, shown), (v) => toEvidence(v, pages))) ?? { claims: [], conflicts: [] }
+  } catch {
+    // A failed check must not cost the answer the user already read; Stop still stops.
+    deps.signal.throwIfAborted()
+    return { claims: [], conflicts: [] }
+  }
+}
+
 /** Digits of a number, whatever its separators: "1.234,5" and "1,234.5" both → "12345". */
 const digits = (n: string) => n.replace(/[^\d]/g, '')
 
@@ -585,13 +622,16 @@ async function normal(question: string, deps: Deps, history: ChatMessage[], guid
   const pages = await reader.read(results, maxPages, () => deps.progress({ stage: 'read', round: 0, done: read++, total: maxPages }))
   // Off-topic pages stay out of the sources, unless nothing else is left.
   const relevant = pages.filter((p) => onTopic(p.text, topic))
-  const sources = (relevant.length ? relevant : pages).map((page, i) => ({ n: i + 1, url: page.url, title: page.title, text: passages(page.text, topic) }))
+  const used = relevant.length ? relevant : pages
+  const sources = used.map((page, i) => ({ n: i + 1, url: page.url, title: page.title, text: passages(page.text, topic) }))
   if (!sources.length) nothingFound(results.length, searchError)
 
   deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
   const answer = markdown(await deps.ask('synthesize', answerMessages(question, sources, history, guide), true))
   if (!answer) throw new ResearchError('badReport')
-  return { answer, sources, unchecked: unsupportedNumbers(answer, sources), angles: [] }
+  // The passages are the pages' own lines: the verifier sees what the answer was written from.
+  const evidence = await verify(deps, answer, sources, used.map((p) => p.text))
+  return { answer, sources, unchecked: unsupportedNumbers(answer, sources), angles: [], evidence }
 }
 
 async function deep(question: string, deps: Deps, history: ChatMessage[], guide: string): Promise<Report & { sources: Source[] }> {
@@ -624,6 +664,7 @@ async function deep(question: string, deps: Deps, history: ChatMessage[], guide:
 
   /** A wave of agents at once; their pages become sources in agent order, so numbering does not depend on timing. */
   const sources: Source[] = []
+  const pages: string[] = [] // pages[n - 1]: the text of source n as downloaded, for the verification
   const wave = async (round: number, jobs: { focus: string; queries: string[]; pages: number; extra?: Picked[] }[]) => {
     // `done` is 0-based like the other stages (the app shows done + 1): -1 = no agent finished yet.
     let done = -1
@@ -636,7 +677,9 @@ async function deep(question: string, deps: Deps, history: ChatMessage[], guide:
       })
     )
     for (const { page, facts } of results.flat()) {
-      if (facts.length) sources.push({ n: sources.length + 1, url: page.url, title: page.title, text: facts.join('\n') })
+      if (!facts.length) continue
+      sources.push({ n: sources.length + 1, url: page.url, title: page.title, text: facts.join('\n') })
+      pages.push(page.text)
     }
   }
 
@@ -662,7 +705,10 @@ async function deep(question: string, deps: Deps, history: ChatMessage[], guide:
   deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
   const report = splitReport(await deps.ask('synthesize', reportMessages(question, sources, review?.conflicts, history, guide), true))
   if (!report) throw new ResearchError('badReport')
-  return { ...report, sources, unchecked: unsupportedNumbers(report.answer, sources), angles: angles.map((a) => a.focus) }
+  // Facts are the model's words: the verifier gets the lines of each page (the part extract read) sharing most with them.
+  const shown = sources.map((s, i) => ({ ...s, text: passages(pages[i].slice(0, PAGE_CHARS), s.text) }))
+  const evidence = await verify(deps, report.answer, shown, pages)
+  return { ...report, sources, unchecked: unsupportedNumbers(report.answer, sources), angles: angles.map((a) => a.focus), evidence }
 }
 
 /** Citations of a report: only numbers of sources it was actually given. */

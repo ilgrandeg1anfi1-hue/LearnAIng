@@ -1,0 +1,149 @@
+// Verification of a research report (ADR 017). The model lists the report's claims, classifies each one and quotes, for
+// every source it cites, the passage that backs it; it also names passages of two sources that contradict each other.
+// The code trusts none of it: a quote counts only if it is a normalized substring of the page as downloaded, and a claim
+// is verified only when it has quotes and all of them are found. Pure: no model call, no electron import.
+
+export type ClaimKind = 'fact' | 'hypothesis' | 'uncertain'
+export const claimKinds: readonly ClaimKind[] = ['fact', 'hypothesis', 'uncertain']
+/**
+ * A passage of source `n` quoted by the model. `found`: located in the page; then `before`/`match`/`after` are the page's
+ * own text around it and at it (shown in the evidence panel), empty otherwise.
+ */
+export type Quote = { n: number; quote: string; found: boolean; before: string; match: string; after: string }
+export type ClaimCheck = { text: string; kind: ClaimKind; verified: boolean; quotes: Quote[] }
+/** Two (or more) sources that contradict each other; `verified`: every passage found, in at least two different sources. */
+export type Conflict = { note: string; verified: boolean; quotes: Quote[] }
+export type Evidence = { claims: ClaimCheck[]; conflicts: Conflict[] }
+
+export const CLAIMS_MAX = 40
+export const CONFLICTS_MAX = 10
+const QUOTES_MAX = 4
+const TEXT_MAX = 500
+const QUOTE_MAX = 600
+const MIN_QUOTE = 12 // normalized characters: shorter quotes ("the api") would match almost any page
+const CONTEXT = 300 // page characters kept on each side of a found passage
+
+// Typography that differs between a page and a model's copy of it.
+const FOLD: Record<string, string> = {
+  '‘': "'", '’': "'", '‚': "'", '‛': "'", 'ʼ': "'", '′': "'", '´': "'", '`': "'",
+  '“': '"', '”': '"', '„': '"', '‟': '"', '«': '"', '»': '"', '″': '"',
+  '‐': '-', '‑': '-', '‒': '-', '–': '-', '—': '-', '―': '-', '−': '-',
+  '…': '...'
+}
+const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/
+
+/** A text normalized for comparison, and for each of its UTF-16 units the index of the original character it came from. */
+export type Normalized = { text: string; at: number[]; source: string }
+
+/**
+ * NFC, then per character: NFKC (ligatures, full-width forms, nbsp), lower case, curly quotes and dashes folded to ASCII,
+ * "…" → "...", invisible characters dropped, whitespace runs → one space, trimmed. Letters and accents are kept.
+ */
+export function normalize(raw: string): Normalized {
+  const source = raw.normalize('NFC')
+  let text = ''
+  const at: number[] = []
+  let space = true // drops leading whitespace
+  for (let i = 0; i < source.length; ) {
+    const ch = String.fromCodePoint(source.codePointAt(i)!)
+    const n = INVISIBLE.test(ch) ? '' : /\s/u.test(ch) ? ' ' : (FOLD[ch] ?? ch.normalize('NFKC').toLowerCase())
+    for (let k = 0; k < n.length; k++) {
+      const c = /\s/u.test(n[k]) ? ' ' : n[k]
+      if (c === ' ' && space) continue
+      space = c === ' '
+      text += c
+      at.push(i)
+    }
+    i += ch.length
+  }
+  if (text.endsWith(' ')) {
+    text = text.slice(0, -1)
+    at.pop()
+  }
+  return { text, at, source }
+}
+
+/** The parts of a quote between ellipses ("a … b", "a [...] b"), normalized; quote marks around it and fence escapes removed. */
+function quoteParts(quote: string): string[] {
+  const unfenced = quote.replace(/&lt;/g, '<').replace(/^[\s"'“”‘’«»]+|[\s"'“”‘’«»]+$/g, '')
+  return normalize(unfenced)
+    .text.split(/\s*[[(]?\.\.\.[\])]?\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Where `quote` is in the page: its parts must appear in order (ellipses skip text). Undefined if not found or too short.
+ * Returns the page's own text (NFC) before, at and after the passage.
+ */
+export function locate(quote: string, page: Normalized): { before: string; match: string; after: string } | undefined {
+  const parts = quoteParts(quote)
+  if (parts.join('').length < MIN_QUOTE) return undefined
+  let from = 0
+  let first = -1
+  let last = -1
+  for (const p of parts) {
+    const i = page.text.indexOf(p, from)
+    if (i < 0) return undefined
+    if (first < 0) first = i
+    last = i + p.length - 1
+    from = i + p.length
+  }
+  const { source, at } = page
+  const start = at[first]
+  const end = at[last] + (source.codePointAt(at[last])! > 0xffff ? 2 : 1)
+  return { before: source.slice(Math.max(0, start - CONTEXT), start), match: source.slice(start, end), after: source.slice(end, end + CONTEXT) }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+
+/**
+ * The model's reply `{"claims": [{"text", "kind", "cites": [{"n", "quote"}]}], "conflicts": [{"note", "sides": [...]}]}`
+ * checked against `pages` (pages[n - 1] = the text of source n as downloaded). Undefined if the shape is wrong.
+ * A quote of a source that does not exist is kept, not found: an invented citation leaves its claim unverified.
+ */
+export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
+  if (!isRecord(v) || !Array.isArray(v.claims)) return undefined
+  const normalized = new Map<number, Normalized>()
+  const quote = (q: unknown): Quote | undefined => {
+    if (!isRecord(q) || !Number.isInteger(q.n) || (q.n as number) < 1 || (q.n as number) > 999) return undefined
+    const n = q.n as number
+    const text = str(q.quote, QUOTE_MAX)
+    if (!text) return undefined
+    const page = pages[n - 1]
+    if (page !== undefined && !normalized.has(n)) normalized.set(n, normalize(page))
+    const hit = page === undefined ? undefined : locate(text, normalized.get(n)!)
+    return { n, quote: text, found: hit !== undefined, before: hit?.before ?? '', match: hit?.match ?? '', after: hit?.after ?? '' }
+  }
+  const quotes = (list: unknown) => (Array.isArray(list) ? list.map(quote).filter((q): q is Quote => q !== undefined).slice(0, QUOTES_MAX) : [])
+  const claims = v.claims
+    .filter(isRecord)
+    .map((c): ClaimCheck => {
+      const cites = quotes(c.cites)
+      const kind = claimKinds.includes(c.kind as ClaimKind) ? (c.kind as ClaimKind) : 'uncertain'
+      return { text: str(c.text, TEXT_MAX), kind, verified: cites.length > 0 && cites.every((q) => q.found), quotes: cites }
+    })
+    .filter((c) => c.text)
+    .slice(0, CLAIMS_MAX)
+  const conflicts = (Array.isArray(v.conflicts) ? v.conflicts : [])
+    .filter(isRecord)
+    .map((c): Conflict => {
+      const sides = quotes(c.sides)
+      return { note: str(c.note, TEXT_MAX), verified: sides.every((q) => q.found) && new Set(sides.map((q) => q.n)).size >= 2, quotes: sides }
+    })
+    .filter((c) => c.note && c.quotes.length >= 2)
+    .slice(0, CONFLICTS_MAX)
+  return { claims, conflicts }
+}
+
+/** Evidence saved with a message, read back from the DB; anything malformed reads as none. */
+export function parseEvidence(json: string | null): Evidence | null {
+  if (!json) return null
+  try {
+    const v = JSON.parse(json) as Evidence
+    return Array.isArray(v.claims) && Array.isArray(v.conflicts) ? v : null
+  } catch {
+    return null
+  }
+}

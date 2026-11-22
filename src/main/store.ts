@@ -5,6 +5,7 @@ import type { Discovered, Kind } from './providers'
 import type { Source } from './research'
 import type { SearchKind } from './search'
 import { toTask, type Task } from './task'
+import { parseEvidence, type Evidence } from './verify'
 import type { Unit, UnitStatus } from '../shared/study'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
@@ -16,9 +17,10 @@ export type Citation = Excerpt & { n: number }
 /**
  * How an answer was made, shown under it: `model` = the model(s) that wrote it; `fallback_from` = Automatic's first choice
  * when it failed and another model answered; `truncated` = cut off at the token limit; `task` = what the task engine chose
- * for it (task.ts; null before 0.6). Null/false on user messages.
+ * for it (task.ts; null before 0.6); `evidence` = the checked claims of a research answer (verify.ts; null elsewhere).
+ * Null/false on user messages.
  */
-export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean; task: Task | null }
+export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean; task: Task | null; evidence: Evidence | null }
 /** The student's answer to the exercise block number `block` of an answer: the option picked, or -1 = solution shown. */
 export type ExerciseAnswer = { block: number; choice: number }
 /** `sources`: the web pages a research report was written from, [n] = sources[n - 1]; empty for chat answers. */
@@ -207,7 +209,9 @@ export const migrations = [
      block INTEGER NOT NULL,
      choice INTEGER NOT NULL,
      PRIMARY KEY (message_id, block)
-   );`
+   );`,
+  // 11: the verification of a research answer (JSON, verify.ts; ADR 017).
+  'ALTER TABLE messages ADD COLUMN evidence TEXT;'
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -318,13 +322,14 @@ export function listMessages(db: DatabaseSync, chatId: number): Message[] {
     ...m,
     truncated: Boolean(m.truncated),
     task: parseTask(m.task),
+    evidence: parseEvidence(m.evidence),
     citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })),
     sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text })),
     answers: answers.filter((a) => a.message_id === m.id).map(({ block, choice }) => ({ block, choice }))
   }))
 }
 
-type Row = Omit<Message, 'citations' | 'sources' | 'truncated' | 'task' | 'answers'> & { truncated: number; task: string | null }
+type Row = Omit<Message, 'citations' | 'sources' | 'truncated' | 'task' | 'evidence' | 'answers'> & { truncated: number; task: string | null; evidence: string | null }
 
 /** The saved task of an answer; one that does not parse or validate reads as none. */
 function parseTask(json: string | null): Task | null {
@@ -349,14 +354,24 @@ export function addMessage(
   const now = Date.now()
   return transaction(db, () => {
     const message = db
-      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated, task) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
-      .get(chatId, role, content, now, reply.model ?? null, reply.fallback_from ?? null, Number(reply.truncated ?? false), reply.task ? JSON.stringify(reply.task) : null) as Row
+      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated, task, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
+      .get(
+        chatId,
+        role,
+        content,
+        now,
+        reply.model ?? null,
+        reply.fallback_from ?? null,
+        Number(reply.truncated ?? false),
+        reply.task ? JSON.stringify(reply.task) : null,
+        reply.evidence ? JSON.stringify(reply.evidence) : null
+      ) as Row
     const insert = db.prepare('INSERT INTO citations (message_id, n, document, page, text) VALUES (?, ?, ?, ?, ?)')
     for (const c of citations) insert.run(message.id, c.n, c.document, c.page, c.text)
     const source = db.prepare('INSERT INTO sources (message_id, n, url, title, text) VALUES (?, ?, ?, ?, ?)')
     for (const s of sources) source.run(message.id, s.n, s.url, s.title, s.text)
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    return { ...message, truncated: Boolean(message.truncated), task: parseTask(message.task), citations, sources, answers: [] }
+    return { ...message, truncated: Boolean(message.truncated), task: parseTask(message.task), evidence: parseEvidence(message.evidence), citations, sources, answers: [] }
   })
 }
 

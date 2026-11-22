@@ -1,11 +1,23 @@
-import { _electron as electron, expect, test, type Page } from '@playwright/test'
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import it from '../src/shared/locales/it.json'
 import { translate } from '../src/shared/i18n'
+import { lowContrast } from './contrast'
 import { addMockProvider, startMockProvider } from './mock-provider'
 
 const pageErrors: Error[] = []
+
+/** The claim check's colours are new: every text readable in both themes (e2e/theme.spec.ts checks the rest). */
+async function readableInBothThemes(app: ElectronApplication, win: Page) {
+  await win.emulateMedia({ colorScheme: null })
+  for (const theme of ['light', 'dark'] as const) {
+    await app.evaluate(({ nativeTheme }, source) => (nativeTheme.themeSource = source), theme)
+    await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)).toBe(theme === 'dark')
+    expect(await lowContrast(win)).toEqual([])
+  }
+  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'system'))
+}
 test.afterEach(() => expect(pageErrors.splice(0)).toEqual([]))
 
 // A fake SearXNG and the pages its results point to, on 127.0.0.1 (allowed only in unpackaged test runs, see
@@ -102,7 +114,7 @@ test('web research: progress, report with checked citations, sources saved with 
   await expect(win.getByRole('status').filter({ hasText: it['research.synthesize'] })).toBeVisible() // the answer starts after 1 s
   await expect(win.locator('[aria-busy="true"]').getByRole('heading', { name: 'Risposta' })).toBeVisible() // streamed: shown before the end
   await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
-  expect(researchCalls() - before).toBe(1) // no plan, no extract calls
+  expect(researchCalls() - before).toBe(2) // the answer and its check: no plan, no extract calls
   const answerRequest = mock.requests.at(-1)!
   expect(answerRequest.user).toContain(`<source n="1" url="${base}/api"`) // passages fenced as untrusted data
 
@@ -129,6 +141,37 @@ test('web research: progress, report with checked citations, sources saved with 
   await expect(evidence).toContainText('Le api impollinano il 75% delle colture.')
   await expect(evidence.getByRole('link')).toHaveText(`${base}/api`)
   await win.keyboard.press('Escape')
+
+  // The claim check (ADR 017): the real quote verifies its claim, the invented one does not, the conflict is flagged.
+  const summary = report.getByRole('button', { name: `${translate('it', 'verify.summary', { verified: '1', total: '2' })} · ${translate('it', 'verify.conflictCount', { count: '1' })}` })
+  await summary.click()
+  const checks = win.getByRole('complementary', { name: it['verify.title'] })
+  const claims = checks.locator('li.claim')
+  await expect(claims).toHaveCount(2)
+  await expect(claims.nth(0)).toContainText(it['verify.verified'])
+  await expect(claims.nth(0)).toContainText(it['verify.kind.fact'])
+  await expect(claims.nth(1)).toContainText(it['verify.unverified'])
+  await expect(claims.nth(1)).toContainText(it['verify.kind.hypothesis'])
+  const conflict = checks.locator('li.conflict')
+  await expect(conflict).toContainText('CONTRADDIZIONE tra le fonti')
+  await expect(conflict).toContainText(it['verify.verified'])
+  await readableInBothThemes(app, win)
+  // A verified quote opens the source's own text with the passage marked, and a link to the page at that passage.
+  await claims.nth(0).getByRole('button', { name: translate('it', 'verify.openQuote', { n: '1', source: 'Le api' }) }).click()
+  await expect(checks.locator('mark')).toHaveText('Le api impollinano il 75% delle colture.')
+  await expect(checks.locator('mark')).toBeFocused()
+  await readableInBothThemes(app, win)
+  await expect(checks.getByRole('link', { name: it['verify.openPage'] })).toHaveAttribute('href', `${base}/api#:~:text=Le%20api%20impollinano%20il%2075%25%20delle%20colture.`)
+  await win.keyboard.press('Escape') // back to the list, focus on the quote
+  await expect(claims.nth(0).getByRole('button')).toBeFocused()
+  await claims.nth(1).getByRole('button').click()
+  await expect(checks).toContainText(it['verify.notFound'])
+  await expect(checks.locator('blockquote')).toHaveText('Le api producono il 90% del miele mondiale.')
+  await expect(checks.locator('mark')).toHaveCount(0)
+  await win.keyboard.press('Escape')
+  await win.keyboard.press('Escape')
+  await expect(checks).toHaveCount(0)
+  await expect(summary).toBeFocused()
 
   // A deep follow-up in the same chat: the lead plans angles with the earlier turns, agents run, the lead reviews,
   // pages go through extract, and the report streams with its analysis folded and the unchecked number flagged.
@@ -158,7 +201,10 @@ test('web research: progress, report with checked citations, sources saved with 
   await expect(analysis.getByRole('listitem')).toHaveText(['Le api', 'I bombi'])
   await expect(deep.locator('blockquote')).toContainText(translate('it', 'research.unchecked', { numbers: '99' }))
   expect(await deep.innerText()).not.toContain('analysis -->')
-  const reportRequest = mock.requests.findLast((r) => r.research && r.user?.includes('<sources>'))
+  const reportRequest = mock.requests.findLast((r) => r.research && r.user?.includes('<question>') && r.user.includes('<sources>'))
+  // The check of the deep report saw the pages' own text, not the extracted facts.
+  expect(mock.requests.findLast((r) => r.research && r.user?.includes('<report>'))?.user).toContain('I bombi, come le api, volano anche a 5 gradi.')
+  await expect(deep.getByRole('button', { name: new RegExp(translate('it', 'verify.summary', { verified: '1', total: '2' })) })).toBeVisible()
   expect(reportRequest?.user).toContain('<conflicts>\n- CONFLITTO tra [1] e [2]\n</conflicts>')
 
   // Stopped mid-research: nothing saved, the text comes back, and the next research starts normally.
@@ -179,6 +225,7 @@ test('web research: progress, report with checked citations, sources saved with 
   ;({ app, win } = await launch(dir))
   await win.getByRole('button', { name: 'Perché le api sono importanti?' }).click()
   await expect(win.locator('.message.assistant details.sources summary').first()).toHaveText(translate('it', 'research.sources', { count: '2' }))
+  await expect(win.locator('.message.assistant').first().locator('.evidence-summary')).toContainText(translate('it', 'verify.summary', { verified: '1', total: '2' })) // the check is saved too
   await app.close()
 })
 
@@ -201,7 +248,7 @@ test('Automatica: a news question searches the web by itself; a failed search st
   const before = researchCalls()
   await send(win, 'Quali sono le ultime notizie sulle api?')
   await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
-  expect(researchCalls() - before).toBe(1) // fast research, as if "Ricerca" had been picked
+  expect(researchCalls() - before).toBe(2) // fast research and its check, as if "Ricerca" had been picked
   const report = win.locator('.message.assistant').last()
   await expect(report.locator('details.sources')).toBeVisible()
   await expect(report.locator('.reply-notes')).toContainText(translate('it', 'task.summary', { what: it['task.web.normal'] }))
@@ -209,7 +256,7 @@ test('Automatica: a news question searches the web by itself; a failed search st
   // A question that needs no web: answered in chat, no search.
   await send(win, 'Calcola 2 + 2')
   await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
-  expect(researchCalls() - before).toBe(1)
+  expect(researchCalls() - before).toBe(2) // still the two of the earlier research
   await expect(win.locator('.message.assistant').last().locator('.prose strong').first()).toHaveText('echo')
 
   // The engine fails (404): the answer comes from the model alone, with a warning; no error.

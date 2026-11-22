@@ -4,6 +4,16 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 
 ## [Non rilasciato]
 
+## [0.7.0] - 2026-11-22
+### Aggiunto
+- **Verifica delle affermazioni** (Fase 5, ADR 017) dopo ogni Ricerca e Ricerca profonda. Il modello elenca le affermazioni del report, le classifica (fatto, ipotesi, incerto) e per ogni fonte copia il passaggio che le sostiene. L'app accetta un passaggio solo se compare davvero nella pagina scaricata (confronto normalizzato: maiuscole, apici, trattini, spazi). Una citazione inventata, o di una fonte inesistente, lascia l'affermazione **non verificata**.
+- **Contraddizioni tra fonti**: i passaggi in conflitto di due fonti, segnalati ed evidenziati, verificati allo stesso modo.
+- **Pannello di verifica**: sotto il report, quante affermazioni sono verificate e quante contraddizioni ci sono; il clic apre l'elenco con stato e tipo di ogni affermazione. Ogni citazione si apre sul testo della fonte con il passaggio evidenziato, e un link apre la pagina nel browser direttamente a quel passaggio.
+
+### Modificato
+- Migrazione 11: verifica salvata con la risposta (`messages.evidence`).
+- Colori più scuri per i pulsanti `[n]` e il pannello su sfondi colorati: il controllo di contrasto li trovava sotto 4,5:1.
+
 ## [0.6.0] - 2026-11-22
 ### Aggiunto
 - Modalità **Automatica**, ora predefinita (ADR 016). Il motore dei compiti (`task.ts`) capisce da solo se la richiesta è una ricerca, una spiegazione, matematica, scienze, esercizi, un confronto, una guida o una lezione, anche più cose insieme. Sceglie la profondità (rapida, normale, approfondita), il web (nessuno, Ricerca, Ricerca profonda) e gli strumenti (passaggi, autoverifica, grafici, esercizi), senza chiamate in più al modello. Chat, Ricerca e Ricerca profonda restano selezionabili a mano.

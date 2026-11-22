@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Fase 5 — Verification Engine: completata** (2026-11-22, versione 0.7.0, branch `fase5`, ADR 017). Dopo ogni Ricerca e Ricerca profonda: affermazioni estratte e classificate (fatto, ipotesi, incerto), citazioni accettate solo se il passaggio è una sottostringa normalizzata della pagina scaricata, contraddizioni tra fonti, pannello di verifica con citazioni cliccabili che portano al passaggio. Verifica completa verde (vedi la sezione sotto). Verificato con i mock; prova con modelli reali ancora da fare. Tag `fase5` (locale, non pushato).
+
 **Fase 4.5 — Core Experience: completata** (2026-11-22, versione 0.6.0, branch `fase4.5`, ADR 016). Modalità Automatica con motore dei compiti, risposte strutturate per tipo di richiesta, grafici SVG ed esercizi interattivi salvati, azioni di studio contestuali. Verifica completa verde (vedi la sezione sotto). Verificato con i mock; prova con modelli reali ancora da fare. Tag `fase4.5` (locale, non pushato).
 
 **Studio e Ricerca (blocchi 2–4): completato** (2026-11-21, versione 0.5.0, branch `studio-ricerca`). Qualità e resa (ADR 013), Ricerca profonda multi-agente (ADR 014), percorsi di studio (ADR 015). Verifica completa verde: `npm run lint`; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati; `npm run dist:local` verde. Verificato con i mock; prove dal vivo con modelli reali ancora da fare (vedi Prossimi passi). Tag `v0.5.0` (locale, non pushato).
@@ -259,11 +261,29 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
   - qualità dei blocchi dipendente dal modello (un blocco non valido si vede come codice);
   - non provato con modelli reali.
 
+## Fase 5 — Verification Engine (2026-11-22, ADR 017)
+- **Verifica dopo il report** in entrambe le Ricerche: `verifyMessages` in `research.ts` (fase `synthesize`, JSON, un nuovo tentativo; nuovo stato di avanzamento `verify`). Il modello restituisce fino a 40 affermazioni (testo, tipo `fact`/`hypothesis`/`uncertain`, passaggi copiati per fonte) e fino a 10 contraddizioni (nota, passaggi delle due parti). Il verificatore vede le righe originali delle pagine: nella Ricerca i passaggi della risposta, nella profonda le righe della pagina più vicine ai fatti estratti (non i fatti, che sono parole del modello).
+- **Controllo nel codice** in `src/main/verify.ts` (puro): `normalize()` con mappa degli indici verso il testo originale (NFC, NFKC per carattere, minuscole, apici/trattini/ellissi, invisibili, spazi); `locate()` con le parti tra «…» in ordine, minimo 12 caratteri, `&lt;` del recinto annullato; `toEvidence()`: affermazione verificata solo se tutti i suoi passaggi sono nella pagina (citazione inventata o fonte inesistente → non verificata); contraddizione verificata solo con passaggi trovati in due fonti diverse. Si salvano il passaggio esatto della pagina e 300 caratteri attorno.
+- **Tolleranza**: risposta del verificatore non valida o errore del modello → nessuna affermazione e avviso "Verifica non disponibile"; la risposta già mostrata resta. Interrompi durante la verifica continua a interrompere tutto.
+- **Dati**: migrazione 11 (`messages.evidence`, JSON); `Reply.evidence`; i messaggi precedenti non mostrano verifica.
+- **UI** (`src/renderer/src/Evidence.tsx`): riepilogo sotto il report (verificate N su M, contraddizioni K, in avviso se qualcosa non torna); pannello nello stesso posto di quello `[n]` con contraddizioni evidenziate, affermazioni con stato e tipo, citazioni `[n] titolo`; il clic mostra il testo della fonte con il passaggio in `<mark>` (focus e scorrimento) e un link che apre la pagina al passaggio (`#:~:text=`); Esc torna all'elenco e poi chiude, con il focus restituito. `CloseIcon` spostata in `ui.tsx`; `lowContrast` spostata da `theme.spec.ts` a `e2e/contrast.ts`.
+- **Difetti trovati dai test e corretti**: tornando dall'anteprima il focus andava su un pulsante smontato (ora l'elenco resta montato e nascosto); il controllo di contrasto ha trovato sotto 4,5:1 i pulsanti `[n]` del report (preesistente) e i nuovi stati e citazioni su sfondo colorato (nuove variabili `--link-strong`, `--ok-strong`, `--danger-strong`).
+- **Test**: `verify.test.ts` (normalizzazione con mappa degli indici, NFC, legature, invisibili; ricerca dei passaggi con tipografia diversa, parafrasi e numero cambiato rifiutati, ellissi in ordine, passaggi troppo corti, recinto, caratteri fuori dal BMP; citazione inventata, fonte sbagliata o inesistente → non verificata; contraddizioni; limiti; rilettura dal DB). In `research.test.ts`: collegamento affermazione → fonte → passaggio della pagina, verificatore della profonda sulle righe originali, fonti contraddittorie segnalate, ripiego senza JSON, errore del modello. `store.test.ts`: verifica salvata e riletta. E2E `research.spec.ts`: riepilogo, stati, tipi, contraddizione, passaggio evidenziato e con focus, link al frammento, citazione inventata non trovata, Esc, persistenza dopo il riavvio, contrasto del pannello in tema chiaro e scuro.
+- **Verifica:** `npm run lint` verde; `npm test` **411 passati** (erano 387); `npm run test:e2e` **22 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` → `learnaing-0.7.0-portable.exe` (150,3 MB), prompt di verifica presente nel main compilato.
+- **Limiti:**
+  - affermazioni elencate nel pannello, non evidenziate nel testo del report (`shortcut:` in `Evidence.tsx`);
+  - qualità dell'elenco e dei tipi dipendente dal modello; un modello che parafrasa invece di copiare lascia affermazioni non verificate;
+  - una chiamata al modello in più per ricerca, dopo la risposta;
+  - lettere accentate non equiparate («perche» ≠ «perché»);
+  - le risposte della Chat con documenti non passano da questa verifica;
+  - non provato con modelli reali.
+
 ## Verifica di chiusura Fase 4 (2026-11-21)
 - `npm run lint` verde; `npm test` **277 passati**; `npm run test:e2e` **13 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` verde; gitleaks dall'hook pre-commit.
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
 
 ## Prossimi passi
+- Prova dal vivo della Fase 5 con un modello grande: quante affermazioni risultano verificate su report reali, passaggi copiati alla lettera o parafrasati, contraddizioni vere e false, tempo in più della verifica; controllare che il link `#:~:text=` apra il passaggio nel browser di sistema.
 - Prova dal vivo della Fase 4.5 con un modello grande: formati ```` ```chart ```` / ```` ```exercise ```` rispettati, classificazione su domande reali e falsi positivi del web in Automatica (es. "prezzo" in un problema di matematica).
 - Piano "Studio e Ricerca" (richiesta dell'utente del 2026-11-21): blocchi 2 (qualità e resa), 3 (Ricerca profonda multi-agente) e 4 (percorsi di studio) fatti e verificati con i mock.
 - Prova dal vivo dei percorsi di studio con un modello grande: qualità della struttura generata, della guida del tutor e della valutazione.

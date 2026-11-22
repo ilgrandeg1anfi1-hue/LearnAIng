@@ -34,6 +34,10 @@
   --accent-fill: #2468d8;
   --on-accent: #ffffff;
   --link: light-dark(#1d5fd1, #6ea4ff);
+  /* On tinted backgrounds (citation buttons, the claim check), where --link, --ok and --danger read under 4.5:1. */
+  --link-strong: light-dark(#174ea6, #8cb8ff);
+  --ok-strong: light-dark(#116329, var(--ok));
+  --danger-strong: light-dark(#9c000e, #ff8f87);
   --danger: light-dark(#d70015, #ff6961);
   --warn: light-dark(#8a4b00, #f2b35b);
   --ok: light-dark(#1a7f37, #4ac26b);
@@ -1018,7 +1022,7 @@ button.destructive:hover:not(:disabled),
   border: 0;
   border-radius: 5px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--link);
+  color: var(--link-strong);
   font-size: 0.75em;
   font-weight: 600;
   line-height: 1.5;
@@ -2549,4 +2553,160 @@ button.destructive:hover:not(:disabled),
 
 .save-note:hover:not(:disabled) {
   color: var(--ink);
+}
+
+/* Claim check of a research answer (ADR 017): the line under the answer and the panel beside the thread. */
+.evidence-summary {
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+}
+
+.evidence-summary button,
+.passage-view .back {
+  padding: 0.125rem 0;
+  border: 0;
+  background: none;
+  color: var(--ok);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.evidence-summary.warning,
+.evidence-summary.warning button {
+  color: var(--warn);
+}
+
+.evidence-summary.warning::before {
+  content: '⚠ ';
+}
+
+.passage-view .back {
+  margin-bottom: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.checks-list,
+.passage-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 0.75rem;
+  overflow-y: auto;
+}
+
+.checks-list[hidden] {
+  display: none;
+}
+
+.checks-list h3 {
+  margin: 0.75rem 0 0.5rem;
+  font-size: 0.875rem;
+}
+
+.checks-list ol,
+.checks-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checks-list .claim,
+.checks-list .conflict {
+  margin-bottom: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--ok);
+  border-radius: 0 8px 8px 0;
+  background: var(--fill);
+  font-size: 0.875rem;
+}
+
+.checks-list .claim.bad {
+  border-left-color: var(--danger);
+}
+
+.checks-list .conflict {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--fill));
+}
+
+.checks-list p {
+  margin: 0.25rem 0;
+}
+
+.state,
+.kind {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.state.ok {
+  color: var(--ok-strong);
+}
+
+.state.ok::before {
+  content: '✓ ';
+}
+
+.state.bad {
+  color: var(--danger-strong);
+}
+
+.state.bad::before {
+  content: '✕ ';
+}
+
+.kind {
+  margin-left: 0.375rem;
+  color: var(--muted);
+}
+
+.checks-list .quotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+.checks-list .quote {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link-strong);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.checks-list .quote.bad {
+  color: var(--danger-strong);
+  text-decoration-style: wavy;
+}
+
+.passage-view .warning {
+  color: var(--danger-strong);
+}
+
+.passage mark {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+}
+
+@media (forced-colors: active) {
+  .checks-list .claim,
+  .checks-list .conflict {
+    border-left-color: CanvasText;
+  }
+
+  .passage mark {
+    forced-color-adjust: none;
+    background: Mark;
+    color: MarkText;
+  }
 }

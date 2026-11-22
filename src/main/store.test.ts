@@ -237,6 +237,18 @@ describe('repository', () => {
     ])
   })
 
+  it('keeps the claim check of a research answer; other messages have none (ADR 017)', () => {
+    const a = createChat(db, 'a')
+    const evidence = {
+      claims: [{ text: 'C.', kind: 'fact' as const, verified: true, quotes: [{ n: 1, quote: 'q', found: true, before: 'b', match: 'm', after: 'a' }] }],
+      conflicts: []
+    }
+    const r = addMessage(db, a.id, 'assistant', 'r', [], [{ n: 1, url: 'https://a.example/', title: 'A', text: 't' }], { evidence })
+    addMessage(db, a.id, 'user', 'q')
+    expect(r.evidence).toEqual(evidence)
+    expect(listMessages(db, a.id).map((m) => m.evidence)).toEqual([evidence, null])
+  })
+
   it('keeps the task behind an answer and the answers to its exercises, last one wins (ADR 016)', () => {
     const a = createChat(db, 'a')
     const task = plan('Dammi 3 esercizi sulle frazioni', { mode: 'auto', followUp: false, documents: false, engine: false })

@@ -70,7 +70,7 @@ const REVIEW = JSON.stringify({ gaps: ['lacune api'], checks: ['verifica 75%'], 
 const REPORT = `## Risposta\n\nLe api impollinano il 75% delle colture [1]. In Europa 84 specie sono in declino [3]. Sono 1234 alveari [1].\n\n${ANALYSIS_MARK}\n\nConcordano [1, 2].`
 
 type Call = { phase: Phase; messages: ChatMessage[]; stream?: boolean }
-type Script = Partial<Record<Phase | 'review', (call: Call, n: number) => string>>
+type Script = Partial<Record<Phase | 'review' | 'verify', (call: Call, n: number) => string>>
 
 function fake(script: Script = {}) {
   const calls: Call[] = []
@@ -84,12 +84,14 @@ function fake(script: Script = {}) {
       const call = { phase, messages, stream }
       calls.push(call)
       // The review goes to the planner's model, but is its own step.
-      const step = phase === 'plan' && messages[0].content.includes('Review them') ? 'review' : phase
+      // So does the verification, to the report's model.
+      const step = phase === 'plan' && messages[0].content.includes('Review them') ? 'review' : messages[0].content.includes('You check a research report') ? 'verify' : phase
       const n = (counts[step] = (counts[step] ?? 0) + 1)
       const scripted = script[step]?.(call, n)
       if (scripted !== undefined) return scripted
       const user = messages[1].content
       if (step === 'review') return REVIEW
+      if (step === 'verify') return '{"claims": [], "conflicts": []}'
       if (phase === 'plan') return messages[0].content.includes('"angles"') ? '```json\n' + ANGLES + '\n```' : '{"queries": ["api impollinazione", "pollinators decline", "api impollinazione"]}'
       if (phase === 'extract') {
         if (user.includes('IRRELEVANT')) return '{"relevant": false, "facts": []}'
@@ -116,10 +118,10 @@ function fake(script: Script = {}) {
 }
 
 describe('research pipeline (normal: fast)', () => {
-  it('a standalone question: searched as asked, keyword passages, off-topic pages dropped, one streamed model call', async () => {
+  it('a standalone question: searched as asked, keyword passages, off-topic pages dropped, one streamed model call, then the check', async () => {
     const f = fake({ synthesize: () => '## Sì\n\nLe api impollinano [1].' })
     const { answer, analysis, sources, unchecked } = await research('api impollinazione', 'normal', f.deps)
-    expect(f.calls.map((c) => [c.phase, c.stream])).toEqual([['synthesize', true]])
+    expect(f.calls.map((c) => [c.phase, c.stream])).toEqual([['synthesize', true], ['synthesize', undefined]])
     expect(f.searched).toEqual(['api impollinazione'])
     expect(f.read).toEqual(['https://a.example/api', 'https://b.example/bombi', 'https://down.example/'])
     // The bumblebee page shares no word with the question: not a source.
@@ -129,14 +131,14 @@ describe('research pipeline (normal: fast)', () => {
     expect(unchecked).toEqual([])
     expect(f.calls[0].messages[0].content).toContain('Markdown, not JSON')
     expect(f.calls[0].messages[1].content).toContain('<source n="1" url="https://a.example/api"')
-    expect(f.stages()).toEqual(['search', 'read', 'synthesize'])
+    expect(f.stages()).toEqual(['search', 'read', 'synthesize', 'verify'])
   })
 
   it('a follow-up still gets a plan call to become self-contained, but no extract calls', async () => {
     const f = fake({ synthesize: () => 'Ok [1].' })
     const history: ChatMessage[] = [{ role: 'user', content: 'Le api?' }, { role: 'assistant', content: 'Impollinano [1].' }]
     await research('E i bombi?', 'normal', f.deps, history)
-    expect(f.calls.map((c) => c.phase)).toEqual(['plan', 'synthesize'])
+    expect(f.calls.map((c) => c.phase)).toEqual(['plan', 'synthesize', 'synthesize']) // the answer, its check
     expect(f.searched).toEqual(['api impollinazione', 'pollinators decline']) // at most 2 queries, duplicate dropped
   })
 
@@ -183,7 +185,7 @@ describe('research pipeline (deep: agents per angle, review, second wave)', () =
     expect(synth.messages[0].content).toContain('Ripasso')
     expect(synth.messages[0].content).toContain(ANALYSIS_MARK)
     expect(synth.messages[1].content).toContain('<conflicts>\n- [1] dice 75%, [3] non lo conferma\n</conflicts>')
-    expect(f.stages()).toEqual(['plan', 'explore', 'review', 'explore', 'synthesize'])
+    expect(f.stages()).toEqual(['plan', 'explore', 'review', 'explore', 'synthesize', 'verify'])
     expect(f.progress.filter((p) => p.stage === 'explore' && p.round === 0).at(-1)).toMatchObject({ done: 1, total: 2 })
   })
 
@@ -232,7 +234,7 @@ describe('research pipeline (deep: agents per angle, review, second wave)', () =
     expect(angles).toEqual(['api impollinazione'])
     expect(f.searched).toEqual(['api impollinazione'])
     expect(sources[0].text).toBe(PAGES['https://a.example/api']) // fallback after two invalid replies
-    expect(f.stages()).toEqual(['plan', 'explore', 'review', 'synthesize'])
+    expect(f.stages()).toEqual(['plan', 'explore', 'review', 'synthesize', 'verify'])
     expect(f.progress.some((p) => p.round === 1)).toBe(false)
   })
 
@@ -465,8 +467,108 @@ describe('reply language', () => {
   it('states the language and the formula format in the answer prompts', async () => {
     const f = fake()
     await research('Come impollinano le api?', 'deep', f.deps)
-    const system = f.calls.at(-1)!.messages[0].content
+    const system = f.calls.findLast((c) => c.stream)!.messages[0].content
     expect(system).toContain('in Italian')
     expect(system).toContain('$...$')
+  })
+})
+
+describe('verification of the answer (ADR 017)', () => {
+  const verifyCall = (f: ReturnType<typeof fake>) => f.calls.find((c) => c.messages[0].content.includes('You check a research report'))!
+
+  it('normal: the verifier gets the answer and the passages; a real quote verifies its claim, linked to its source; an invented one does not', async () => {
+    const answer = 'Le api impollinano il 75% delle colture [1]. Producono anche il 90% del miele mondiale [1].'
+    const f = fake({
+      synthesize: () => answer,
+      verify: () =>
+        JSON.stringify({
+          claims: [
+            { text: 'Le api impollinano il 75% delle colture.', kind: 'fact', cites: [{ n: 1, quote: 'Le api impollinano il 75% delle colture.' }] },
+            { text: 'Producono il 90% del miele mondiale.', kind: 'fact', cites: [{ n: 1, quote: 'Le api producono il 90% del miele mondiale.' }] }
+          ],
+          conflicts: []
+        })
+    })
+    const { evidence, sources } = await research('api impollinazione', 'normal', f.deps)
+    const call = verifyCall(f)
+    expect(call.stream).toBeFalsy()
+    expect(call.messages[1].content).toContain(`<report>\n${answer}\n</report>`)
+    expect(call.messages[1].content).toContain(`<source n="1" url="https://a.example/api" title="Api A">\n${PAGES['https://a.example/api']}\n</source>`)
+    expect(evidence.claims.map((c) => c.verified)).toEqual([true, false])
+    // The link: the quote names source 1, which is the page it was found in, and carries that page's own text.
+    const q = evidence.claims[0].quotes[0]
+    expect(sources[q.n - 1].url).toBe('https://a.example/api')
+    expect(PAGES[sources[q.n - 1].url]).toContain(q.match)
+    expect(evidence.claims[1].quotes[0]).toMatchObject({ n: 1, found: false })
+  })
+
+  it('deep: the verifier sees the pages’ own lines, not the extracted facts; quotes of the facts’ wording do not verify', async () => {
+    const f = fake({
+      extract: () => JSON.stringify({ relevant: true, facts: ['Tre quarti delle colture dipendono dalle api.'] }),
+      verify: () =>
+        JSON.stringify({
+          claims: [
+            { text: 'Le api impollinano il 75% delle colture.', kind: 'fact', cites: [{ n: 1, quote: 'Le api impollinano il 75% delle colture.' }] },
+            { text: 'Tre quarti delle colture dipendono dalle api.', kind: 'fact', cites: [{ n: 1, quote: 'Tre quarti delle colture dipendono dalle api.' }] }
+          ],
+          conflicts: []
+        })
+    })
+    const { evidence, sources } = await research('Perché calano gli impollinatori?', 'deep', f.deps)
+    expect(sources[0].text).toBe('Tre quarti delle colture dipendono dalle api.') // what the report was written from
+    const shown = verifyCall(f).messages[1].content
+    expect(shown).toContain(PAGES[sources[0].url])
+    expect(shown).not.toContain('Tre quarti')
+    expect(evidence.claims.map((c) => c.verified)).toEqual([true, false])
+  })
+
+  it('contradictory sources: the contradiction is reported with both passages', async () => {
+    const f = fake({
+      verify: () =>
+        JSON.stringify({
+          claims: [],
+          conflicts: [
+            {
+              note: 'Colture impollinate dalle api: 75% per [1], 35% per [4]',
+              sides: [
+                { n: 1, quote: 'Le api impollinano il 75% delle colture.' },
+                { n: 4, quote: 'Le api impollinano solo il 35 per cento delle colture alimentari.' }
+              ]
+            }
+          ]
+        })
+    })
+    const read = f.deps.read
+    f.deps.read = async (url) => (url === 'https://f.example/dati' ? { url, title: '', text: 'Le api impollinano solo il 35 per cento delle colture alimentari.' } : read(url))
+    const { evidence, sources } = await research('Perché calano gli impollinatori?', 'deep', f.deps)
+    expect(evidence.conflicts).toHaveLength(1)
+    expect(evidence.conflicts[0].verified).toBe(true)
+    expect(evidence.conflicts[0].quotes.map((q) => sources[q.n - 1].url)).toEqual(['https://a.example/api', 'https://f.example/dati'])
+  })
+
+  it('a verifier that cannot answer in shape is asked twice, then the answer stays with no claims', async () => {
+    const f = fake({ synthesize: () => 'Ok [1].', verify: () => 'non so' })
+    const { answer, evidence } = await research('api impollinazione', 'normal', f.deps)
+    expect(answer).toBe('Ok [1].')
+    expect(evidence).toEqual({ claims: [], conflicts: [] })
+    expect(f.calls.filter((c) => c.messages[0].content.includes('You check a research report'))).toHaveLength(2)
+  })
+
+  it('a model failure during the check keeps the answer; Stop during the check still stops', async () => {
+    const failing = fake({
+      synthesize: () => 'Ok [1].',
+      verify: () => {
+        throw new Error('502 from the gateway')
+      }
+    })
+    expect(await research('api impollinazione', 'normal', failing.deps)).toMatchObject({ answer: 'Ok [1].', evidence: { claims: [], conflicts: [] } })
+    const stopped = fake({
+      synthesize: () => 'Ok [1].',
+      verify: () => {
+        stopped.controller.abort()
+        throw new Error('aborted')
+      }
+    })
+    await expect(research('api impollinazione', 'normal', stopped.deps)).rejects.toThrow()
   })
 })

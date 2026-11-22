@@ -5,8 +5,9 @@ import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
 import { ranked, route } from '../../shared/router'
 import { unitStatuses } from '../../shared/study'
 import { CourseView, NewCourse } from './Course'
+import { EvidencePanel, EvidenceSummary } from './Evidence'
 import SettingsView from './Settings'
-import { BookIcon, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
+import { BookIcon, CloseIcon, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
 import icon from '../../../build/icon.svg'
 
 type Prefs = Required<Settings>
@@ -57,6 +58,8 @@ export default function App() {
   /** Citation shown in the evidence panel, and the [n] button that opened it (focus goes back there). */
   const [evidence, setEvidence] = useState<(Citation & { url?: string }) | null>(null)
   const evidenceOpener = useRef<HTMLButtonElement | null>(null)
+  /** The answer whose claim check is open in the same place (one panel at a time). */
+  const [checks, setChecks] = useState<number | null>(null)
   /** Exchange being generated, shown live until both messages are saved. */
   const [pending, setPending] = useState<{ chatId: number; question: string; answer: string; progress?: Progress } | null>(null)
   /** How the next message is answered: auto (the task engine decides), chat, or web research (normal / deep). */
@@ -166,6 +169,7 @@ export default function App() {
     setCurrentId(id)
     setModelId(chats.find((c) => c.id === id)?.model_id ?? null)
     setEvidence(null)
+    setChecks(null)
     try {
       const [list, docs] = id === null ? [[], []] : await Promise.all([window.api.listMessages(id), window.api.listDocuments(id)])
       if (seq === openSeq.current) {
@@ -326,11 +330,19 @@ export default function App() {
     const citation = message?.citations.find((c) => c.n === Number(button?.dataset.cite))
     if (!button || !citation) return
     evidenceOpener.current = button
+    setChecks(null)
     setEvidence({ ...citation, url: message?.sources.find((s) => s.n === citation.n)?.url })
+  }
+
+  function openChecks(id: number, button: HTMLButtonElement) {
+    evidenceOpener.current = button
+    setEvidence(null)
+    setChecks(id)
   }
 
   function closeEvidence() {
     setEvidence(null)
+    setChecks(null)
     evidenceOpener.current?.focus()
   }
 
@@ -665,6 +677,7 @@ export default function App() {
                             onAnswer={answerExercise}
                           />
                           {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
+                          <EvidenceSummary message={m} t={t} onOpen={(b) => openChecks(m.id, b)} />
                           <ReplyNotes message={m} t={t} />
                           {topic && (
                             <button type="button" className="save-note quiet" onClick={() => void saveToNotes(m)} disabled={savedNote === m.id}>
@@ -712,7 +725,14 @@ export default function App() {
                       <article className="message assistant" aria-busy="true">
                         <h2 className="sr-only">{t('role.assistant')}</h2>
                         {live.answer ? (
-                          <Prose content={live.answer.split(ANALYSIS_MARK)[0]} t={t} live />
+                          <>
+                            <Prose content={live.answer.split(ANALYSIS_MARK)[0]} t={t} live />
+                            {live.progress?.stage === 'verify' && (
+                              <p className="progress" role="status">
+                                {t('research.verify')}
+                              </p>
+                            )}
+                          </>
                         ) : live.progress ? (
                           <p className="progress" role="status">
                             {t(`research.${live.progress.stage}`, { done: String(live.progress.done + 1), total: String(live.progress.total) })}
@@ -752,6 +772,9 @@ export default function App() {
                   )}
                   <blockquote className="passage">{evidence.text}</blockquote>
                 </aside>
+              )}
+              {checks !== null && messages.some((m) => m.id === checks) && (
+                <EvidencePanel key={checks} message={messages.find((m) => m.id === checks)!} t={t} onClose={closeEvidence} />
               )}
             </div>
 
@@ -966,14 +989,6 @@ function DocumentIcon() {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <path d="M4 1.5h5L12.5 5v9.5h-8.5zM9 1.5V5h3.5" />
-    </svg>
-  )
-}
-
-function CloseIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M4 4l8 8M12 4l-8 8" />
     </svg>
   )
 }

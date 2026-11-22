@@ -4,6 +4,7 @@ import type { ModelMeta, ProviderInput, SearchInput, Settings } from '../main/se
 import type { Chat, Citation, Course, CourseDetail, Document, ExerciseAnswer, Message, Model, Note, Provider, SearchEngine } from '../main/store'
 import type { SendMode, Task } from '../main/task'
 import type { Unit, UnitStatus } from '../shared/study'
+import type { Evidence } from '../main/verify'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
 const api = {
@@ -95,6 +96,7 @@ export type {
   Course,
   CourseDetail,
   Document,
+  Evidence,
   ExerciseAnswer,
   Message,
   Mode,

@@ -256,7 +256,7 @@ const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip =
  */
 function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: string) => void) {
   const used = new Set<string>()
-  const reply: Reply = { model: null, fallback_from: null, truncated: false, task: null }
+  const reply: Reply = { model: null, fallback_from: null, truncated: false, task: null, evidence: null }
   const ask = async (phase: Phase, messages: ChatMessage[], stream = false) => {
     const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
     const pinned = enabled.find((m) => m.id === pinnedId)
@@ -498,7 +498,7 @@ app.whenReady().then(() => {
       if (result) {
         if (!getChat(db, id)) return null // chat deleted meanwhile
         // Model output is checked: only numbers of sources it was actually given become citations.
-        const { answer, analysis, sources, reply, unchecked, angles } = result
+        const { answer, analysis, sources, reply, unchecked, angles, evidence } = result
         // Numbers the code could not find in the cited sources: said right under the answer, not folded away (ADR 014).
         const warning = unchecked.length ? `\n\n> ⚠ ${t('research.unchecked', { numbers: unchecked.join(', ') })}` : ''
         const explored = angles.length ? `**${t('research.angles')}**\n\n${angles.map((a) => `- ${a}`).join('\n')}` : ''
@@ -509,7 +509,7 @@ app.whenReady().then(() => {
         const citations = citedNumbers(report)
           .filter((n) => n >= 1 && n <= sources.length)
           .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
-        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources, { ...reply, task })]
+        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources, { ...reply, task, evidence })]
       }
       const enabled = listModels(db).filter((m) => m.enabled)
       const pinned = enabled.find((m) => m.id === chat.model_id)
@@ -525,7 +525,7 @@ app.whenReady().then(() => {
       running.set(id, controller)
       let reply = ''
       let excerpts: Excerpt[] = []
-      const meta: Reply = { model: null, fallback_from: null, truncated: false, task }
+      const meta: Reply = { model: null, fallback_from: null, truncated: false, task, evidence: null }
       try {
         const rewrite = async (messages: ChatMessage[]) => {
           const [model] = candidates
