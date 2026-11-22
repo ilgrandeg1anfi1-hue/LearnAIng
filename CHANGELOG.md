@@ -4,6 +4,18 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 
 ## [Non rilasciato]
 
+## [0.8.0] - 2026-11-22
+### Aggiunto
+- **Conoscenza Ultra** (Fase 6, ADR 018), quarta modalità del composer: ricerca iterativa che a ogni giro trova le lacune del report, cerca, legge le pagine nuove, aggiorna il report e lo verifica, finché la domanda è coperta o finisce un budget.
+- **Limiti scelti prima dell'avvio**: iterazioni, fonti, token, costo (USD) e tempo, con la stima di token, costo, minuti e chiamate. Senza conferma non parte nulla.
+- **Budget mai superati**, controllati anche durante le chiamate: l'output viene prenotato prima di ogni chiamata e lo streaming si taglia appena tocca il limite; la scadenza del tempo interrompe anche una chiamata in corso.
+- **Pannello di avanzamento**: iterazione e fase, barre di token, costo, fonti e tempo, lacune aperte, fonti raccolte.
+- **Interrompi e riprendi**: Interrompi ferma tutto subito; la run resta nella chat con **Riprendi** (dall'ultima iterazione completa, con il budget già speso) e **Scarta**. Anche dopo un crash o la chiusura dell'app.
+- Il report finale ha fonti, verifica delle affermazioni e, nell'analisi, il riepilogo dei budget e il motivo dell'arresto.
+
+### Modificato
+- Migrazione 12: run di Conoscenza Ultra (`ultra_runs`), con lo stato salvato a ogni iterazione e la spesa dopo ogni chiamata.
+
 ## [0.7.0] - 2026-11-22
 ### Aggiunto
 - **Verifica delle affermazioni** (Fase 5, ADR 017) dopo ogni Ricerca e Ricerca profonda. Il modello elenca le affermazioni del report, le classifica (fatto, ipotesi, incerto) e per ogni fonte copia il passaggio che le sostiene. L'app accetta un passaggio solo se compare davvero nella pagina scaricata (confronto normalizzato: maiuscole, apici, trattini, spazi). Una citazione inventata, o di una fonte inesistente, lascia l'affermazione **non verificata**.

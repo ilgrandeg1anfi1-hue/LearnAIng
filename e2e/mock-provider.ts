@@ -14,7 +14,7 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
  * Given document excerpts (system message), the answer ends with " [1] [9]": a real citation and one out of range.
  * Keyword rewrites for document search (system message with "search keywords") answer with the question, the earlier user turns
  * and a synonym ("impollinatori" → "bombi"); they are recorded with `rewrite: true` and the fenced `user` text, so chat assertions skip them.
- * Research requests are recorded with `research: true`. The claim check (ADR 017) quotes source 1 truly and once falsely, and reports a conflict 1 vs 2. JSON steps: a follow-up plan → one query "api"; deep angles → two
+ * Research requests are recorded with `research: true`. Conoscenza Ultra's gap analysis asks for "api", then "bombi", then nothing. The claim check (ADR 017) quotes source 1 truly and once falsely, and reports a conflict 1 vs 2. JSON steps: a follow-up plan → one query "api"; deep angles → two
  * angles ("api", "bombi"); the review → one gap query and one conflict; extract → the first line of each page as its fact
  * (pages saying OFFTOPIC are not relevant). Answers (fast) and reports (deep) stream Markdown: after 1 s a heading, after
  * 1 s more the text citing [1] and an unknown [7]; the deep report also states a number no source has (99) and ends with
@@ -55,7 +55,7 @@ export async function startMockProvider() {
       // The review prompt also starts with "You lead a research team": checked first.
       const research = systems.includes('Review them')
         ? 'Review them'
-        : /You check a research report|You plan web searches|You extract facts|You write a research report|You answer the question using only|You lead a research team/.exec(systems)?.[0]
+        : /You check a research report|You plan web searches|You extract facts|You write a research report|You answer the question using only|You lead a research team|You lead an iterative web research/.exec(systems)?.[0]
       if (research) {
         requests.push({ authorization: req.headers.authorization, model, research: true, user: last })
         const reply = (json: unknown) => {
@@ -75,6 +75,11 @@ export async function startMockProvider() {
         }
         if (research === 'You plan web searches') return reply({ queries: ['api'] })
         if (research === 'You lead a research team') return reply({ angles: [{ focus: 'Le api', queries: ['api'] }, { focus: 'I bombi', queries: ['bombi'] }] })
+        if (research === 'You lead an iterative web research') {
+          // Conoscenza Ultra's gap analysis, by the searches already run: "api", then "bombi", then nothing left.
+          const ran = (/<searches>\n([\s\S]*?)<\/searches>/.exec(last)?.[1] ?? '').split('\n').filter((l) => l.startsWith('- ')).length
+          return reply({ gaps: [[{ gap: 'Le api', query: 'api' }], [{ gap: 'I bombi', query: 'bombi' }]][ran] ?? [] })
+        }
         if (research === 'Review them') return reply({ gaps: ['lacune'], checks: [], conflicts: ['CONFLITTO tra [1] e [2]'] })
         if (research === 'You extract facts') {
           const text = /<page[^>]*>\n([^\n]*)/.exec(last)?.[1] ?? ''

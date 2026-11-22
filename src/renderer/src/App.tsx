@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, SendMode, Settings, Source, Unit, UnitStatus } from '../../preload'
+import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, Settings, Source, UltraLimits, UltraView, Unit, UnitStatus } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
-import { ranked, route } from '../../shared/router'
+import { AUTO_ATTEMPTS, ranked, route } from '../../shared/router'
+import { priceOf, ULTRA_DEFAULTS } from '../../shared/ultra'
 import { unitStatuses } from '../../shared/study'
 import { CourseView, NewCourse } from './Course'
 import { EvidencePanel, EvidenceSummary } from './Evidence'
 import SettingsView from './Settings'
+import { UltraConfirm, UltraPanel } from './Ultra'
 import { BookIcon, CloseIcon, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
 import icon from '../../../build/icon.svg'
 
 type Prefs = Required<Settings>
-const sendModes = ['auto', 'chat', 'normal', 'deep'] as const
+// 'ultra' (Conoscenza Ultra, ADR 018) is not sent as a message: it asks for its limits first, then runs on its own channel.
+const sendModes = ['auto', 'chat', 'normal', 'deep', 'ultra'] as const
+type Mode = (typeof sendModes)[number]
 // Follow-ups on the last answer (ADR 016): plain requests the task engine recognizes, sent in mode auto.
 const studyActions = ['deeper', 'simplify', 'examples', 'exercises', 'chart', 'review'] as const
 /** Subjects where a chart can make the last answer clearer: only then is "Chart" offered. */
@@ -61,9 +65,15 @@ export default function App() {
   /** The answer whose claim check is open in the same place (one panel at a time). */
   const [checks, setChecks] = useState<number | null>(null)
   /** Exchange being generated, shown live until both messages are saved. */
-  const [pending, setPending] = useState<{ chatId: number; question: string; answer: string; progress?: Progress } | null>(null)
-  /** How the next message is answered: auto (the task engine decides), chat, or web research (normal / deep). */
-  const [mode, setMode] = useState<SendMode>('auto')
+  const [pending, setPending] = useState<{ chatId: number; question: string; answer: string; progress?: Progress; ultra?: UltraView } | null>(null)
+  /** How the next message is answered: auto (the task engine decides), chat, web research (normal / deep), or Conoscenza Ultra. */
+  const [mode, setMode] = useState<Mode>('auto')
+  /** Conoscenza Ultra: the question waiting for its limits to be confirmed. */
+  const [confirming, setConfirming] = useState<string | null>(null)
+  /** The limits last confirmed, offered again for the next run. */
+  const [ultraLimits, setUltraLimits] = useState<UltraLimits>(ULTRA_DEFAULTS)
+  /** The open chat's interrupted run, offered to resume. */
+  const [ultra, setUltra] = useState<UltraView | null>(null)
   /** Announced to screen readers when a reply completes (not the streaming text, which would be too chatty). */
   const [announcement, setAnnouncement] = useState('')
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -107,9 +117,11 @@ export default function App() {
       if (!frame.current) frame.current = requestAnimationFrame(flush)
     })
     const offProgress = window.api.onProgress((chatId, progress) => setPending((p) => (p?.chatId === chatId ? { ...p, progress } : p)))
+    const offUltra = window.api.onUltraProgress((chatId, progress) => setPending((p) => (p?.chatId === chatId && p.ultra ? { ...p, ultra: { ...p.ultra, ...progress } } : p)))
     return () => {
       off()
       offProgress()
+      offUltra()
       cancelAnimationFrame(frame.current)
       frame.current = 0
       deltas.current = null
@@ -146,6 +158,8 @@ export default function App() {
   // Same name from two providers: only then is the provider shown.
   const shortName = (m: Model) => (enabled.filter((o) => o.name === m.name).length > 1 ? `${m.name} · ${m.provider}` : m.name)
   const live = pending?.chatId === currentId ? pending : null
+  /** What Conoscenza Ultra charges per token for this chat (null: unknown, only the token limit applies). */
+  const ultraPrice = priceOf(models, modelId, AUTO_ATTEMPTS)
 
   /** Puts focus back on a row button once its inline control has closed (after the rerender, hence rAF). */
   function focusRowButton(id: number, action: 'rename' | 'delete') {
@@ -170,11 +184,14 @@ export default function App() {
     setModelId(chats.find((c) => c.id === id)?.model_id ?? null)
     setEvidence(null)
     setChecks(null)
+    setConfirming(null)
+    setUltra(null)
     try {
-      const [list, docs] = id === null ? [[], []] : await Promise.all([window.api.listMessages(id), window.api.listDocuments(id)])
+      const [list, docs, run] = id === null ? [[], [], null] : await Promise.all([window.api.listMessages(id), window.api.listDocuments(id), window.api.getUltra(id)])
       if (seq === openSeq.current) {
         setMessages(list)
         setDocuments(docs)
+        setUltra(run)
       }
     } catch (e) {
       if (seq === openSeq.current) fail(e)
@@ -186,6 +203,13 @@ export default function App() {
   async function send(preset?: string) {
     const text = preset ?? draft.trim()
     if (!text || sending || !ready) return
+    if (!preset && mode === 'ultra') {
+      // Nothing runs before the user has seen the limits and the estimate.
+      setConfirming(text)
+      setDraft('')
+      stick.current = true
+      return
+    }
     setSending(true)
     if (!preset) setDraft('')
     try {
@@ -197,7 +221,7 @@ export default function App() {
       }
       stick.current = true // sending jumps to the new exchange
       setPending({ chatId: id, question: text, answer: '' })
-      const pair = await window.api.sendMessage(id, text, preset ? 'auto' : mode)
+      const pair = await window.api.sendMessage(id, text, preset || mode === 'ultra' ? 'auto' : mode)
       if (pair) {
         setMessages((m) => [...m, ...pair])
         setAnnouncement(t('chat.replyDone'))
@@ -216,6 +240,53 @@ export default function App() {
       window.api.listModels().then(setModels, fail) // the reply updated the model's check
       if (topic) void refreshTopic().catch(fail)
     }
+  }
+
+  /** Starts (`limits`) or resumes (`run`) a Conoscenza Ultra run; its panel shows in the thread until the report is saved. */
+  async function runUltra(question: string, limits: UltraLimits, run?: UltraView) {
+    if (sending || !ready) return
+    setSending(true)
+    setConfirming(null)
+    setUltra(null)
+    let id = currentId
+    try {
+      if (id === null) {
+        id = (await window.api.createChat(titleOf(question))).id
+        setCurrentId(id)
+        if (modelId !== null) await window.api.setChatModel(id, modelId)
+      }
+      stick.current = true
+      const view: UltraView = run
+        ? { ...run, status: 'running', error: null }
+        : { id: 0, chat_id: id, question, status: 'running', limits, used: { tokens: 0, micros: 0, ms: 0, calls: 0 }, iteration: 1, stage: null, sources: [], gaps: [], error: null }
+      setPending({ chatId: id, question, answer: '', ultra: view })
+      const pair = await (run ? window.api.resumeUltra(run.id) : window.api.startUltra(id, question, limits))
+      if (pair) {
+        setMessages((m) => [...m, ...pair])
+        setAnnouncement(t('chat.replyDone'))
+        setTimeout(() => setAnnouncement(''), 2000)
+      }
+    } catch (e) {
+      fail(e)
+    } finally {
+      setPending(null)
+      setSending(false)
+      // Stopped or failed: the run stays, to resume or discard.
+      if (id !== null) window.api.getUltra(id).then((r) => setUltra((u) => (r?.chat_id === id ? r : u)), fail)
+      if (document.activeElement === document.body) composer.current?.focus()
+      window.api.listChats().then(setChats, fail)
+      window.api.listModels().then(setModels, fail)
+    }
+  }
+
+  async function discardUltra(run: UltraView) {
+    try {
+      await window.api.discardUltra(run.id)
+      setUltra(null)
+    } catch (e) {
+      fail(e)
+    }
+    composer.current?.focus()
   }
 
   const refreshCourses = () => window.api.listCourses().then(setCourses, fail)
@@ -708,6 +779,53 @@ export default function App() {
                       )}
                     </div>
                   )}
+                  {!live && ultra?.chat_id === currentId && ultra.status === 'interrupted' && (
+                    <>
+                      <article className="message user">
+                        <h2 className="sr-only">{t('role.user')}</h2>
+                        <p className="bubble">{ultra.question}</p>
+                      </article>
+                      <UltraPanel
+                        view={ultra}
+                        costKnown={ultraPrice !== null}
+                        lang={language}
+                        t={t}
+                        actions={
+                          <>
+                            <button type="button" disabled={sending || !ready} onClick={() => void runUltra(ultra.question, ultra.limits, ultra)}>
+                              {t('ultra.resume')}
+                            </button>
+                            <button type="button" disabled={sending} onClick={() => void discardUltra(ultra)}>
+                              {t('ultra.discard')}
+                            </button>
+                          </>
+                        }
+                      />
+                    </>
+                  )}
+                  {!live && confirming !== null && (
+                    <>
+                      <article className="message user">
+                        <h2 className="sr-only">{t('role.user')}</h2>
+                        <p className="bubble">{confirming}</p>
+                      </article>
+                      <UltraConfirm
+                        initial={ultraLimits}
+                        price={ultraPrice}
+                        lang={language}
+                        t={t}
+                        onStart={(limits) => {
+                          setUltraLimits(limits)
+                          void runUltra(confirming, limits)
+                        }}
+                        onCancel={() => {
+                          setDraft((d) => d || confirming)
+                          setConfirming(null)
+                          composer.current?.focus()
+                        }}
+                      />
+                    </>
+                  )}
                   {assessing && (
                     <article className="message assistant" aria-busy="true">
                       <h2 className="sr-only">{t('role.assistant')}</h2>
@@ -724,7 +842,9 @@ export default function App() {
                       </article>
                       <article className="message assistant" aria-busy="true">
                         <h2 className="sr-only">{t('role.assistant')}</h2>
-                        {live.answer ? (
+                        {live.ultra ? (
+                          <UltraPanel view={live.ultra} costKnown={ultraPrice !== null} lang={language} t={t} />
+                        ) : live.answer ? (
                           <>
                             <Prose content={live.answer.split(ANALYSIS_MARK)[0]} t={t} live />
                             {live.progress?.stage === 'verify' && (
@@ -862,6 +982,7 @@ export default function App() {
                       <input type="radio" name="mode" value={m} checked={mode === m} onChange={() => setMode(m)} disabled={sending} />
                       {m === 'normal' && <GlobeIcon />}
                       {m === 'deep' && <DeepIcon />}
+                      {m === 'ultra' && <UltraIcon />}
                       <span>{t(`mode.${m}`)}</span>
                     </label>
                   ))}
@@ -869,7 +990,7 @@ export default function App() {
                 {ready && looksSmall(ready.name) ? (
                   <p className="hint warning">{t('reply.smallNext', { model: ready.name })}</p>
                 ) : ready ? (
-                  <p className="hint">{t(mode === 'normal' || mode === 'deep' ? `mode.${mode}Hint` : documents.length ? 'docs.hint' : 'composer.hint')}</p>
+                  <p className="hint">{t(mode === 'normal' || mode === 'deep' || mode === 'ultra' ? `mode.${mode}Hint` : documents.length ? 'docs.hint' : 'composer.hint')}</p>
                 ) : (
                   <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
                     {t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel')}
@@ -973,6 +1094,16 @@ function DeepIcon() {
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.3 10.3 14 14M5 5.8h4M5 8.2h3" />
+    </svg>
+  )
+}
+
+/** Magnifier with a loop arrow: research that goes round until it is done. */
+function UltraIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M10.3 10.3 14 14M5.2 8.6a2 2 0 1 0 0-3.2M5.2 5.4V4M5.2 5.4h1.4" />
     </svg>
   )
 }

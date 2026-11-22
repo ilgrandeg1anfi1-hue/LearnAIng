@@ -5,6 +5,8 @@ import type { Chat, Citation, Course, CourseDetail, Document, ExerciseAnswer, Me
 import type { SendMode, Task } from '../main/task'
 import type { Unit, UnitStatus } from '../shared/study'
 import type { Evidence } from '../main/verify'
+import type { UltraProgress } from '../main/ultra'
+import type { UltraLimits, UltraView } from '../shared/ultra'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
 const api = {
@@ -37,6 +39,20 @@ const api = {
     const wrapped = (_event: IpcRendererEvent, chatId: number, progress: Progress) => listener(chatId, progress)
     ipcRenderer.on('research:progress', wrapped)
     return () => ipcRenderer.off('research:progress', wrapped)
+  },
+  /** Conoscenza Ultra (ADR 018): the chat's run still to finish (running or interrupted), or null. */
+  getUltra: (chatId: number): Promise<UltraView | null> => ipcRenderer.invoke('ultra:get', chatId),
+  /** Runs a Conoscenza Ultra research within `limits`; resolves like sendMessage (null if stopped: the run stays resumable). Stop: cancelMessage. */
+  startUltra: (chatId: number, question: string, limits: UltraLimits): Promise<[Message, Message] | null> =>
+    ipcRenderer.invoke('ultra:start', chatId, question, limits),
+  /** Resumes an interrupted run from its last iteration, with what it already spent. */
+  resumeUltra: (runId: number): Promise<[Message, Message] | null> => ipcRenderer.invoke('ultra:resume', runId),
+  discardUltra: (runId: number): Promise<void> => ipcRenderer.invoke('ultra:discard', runId),
+  /** Subscribes to Conoscenza Ultra progress; returns the unsubscribe function. */
+  onUltraProgress: (listener: (chatId: number, progress: UltraProgress) => void): (() => void) => {
+    const wrapped = (_event: IpcRendererEvent, chatId: number, progress: UltraProgress) => listener(chatId, progress)
+    ipcRenderer.on('ultra:progress', wrapped)
+    return () => ipcRenderer.off('ultra:progress', wrapped)
   },
   /** The web search engine for research, or null. Its key, like the providers' keys, never comes back: only `has_key`. */
   getSearchEngine: (): Promise<SearchEngine | null> => ipcRenderer.invoke('search:get'),
@@ -112,6 +128,9 @@ export type {
   Settings,
   Source,
   Task,
+  UltraLimits,
+  UltraProgress,
+  UltraView,
   Unit,
   UnitStatus
 }

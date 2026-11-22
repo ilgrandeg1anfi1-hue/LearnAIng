@@ -34,7 +34,10 @@ import {
   syncModels,
   updateModel
 } from './store'
+import { createUltraRun, getUltraRun, interruptUltraRuns, openUltraRun, saveUltraState, setUltraStatus, setUltraUsed, ultraView } from './store'
 import { plan } from './task'
+import { freshState } from './ultra'
+import { ULTRA_DEFAULTS } from '../shared/ultra'
 
 const version = (db: DatabaseSync) => Number(db.prepare('PRAGMA user_version').get()?.user_version)
 const createChatV1 = (db: DatabaseSync) =>
@@ -50,7 +53,7 @@ describe('migrations', () => {
     expect(tables(db)).toEqual([
       'chats', 'chunks', 'chunks_fts', 'chunks_fts_config', 'chunks_fts_data', 'chunks_fts_docsize', 'chunks_fts_idx',
       'citations', 'courses', 'documents', 'exercise_answers', 'messages', 'models', 'notes', 'provider_keys', 'providers', 'search_engine', 'search_key',
-      'settings', 'sources', 'units'
+      'settings', 'sources', 'ultra_runs', 'units'
     ])
   })
 
@@ -398,5 +401,31 @@ describe('research storage', () => {
     expect(getSearchKey(db)).toBeUndefined()
     setSearchEngine(db, null)
     expect(getSearchEngine(db)).toBeNull()
+  })
+
+  it('Conoscenza Ultra runs: checkpoint and spending saved apart, interrupted at startup, gone with the chat', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    db.exec('PRAGMA foreign_keys = ON')
+    const chat = createChat(db, 'u')
+    const run = createUltraRun(db, chat.id, 'Perché?', ULTRA_DEFAULTS)
+    expect(run).toMatchObject({ status: 'running', state: null, used: { tokens: 0, micros: 0, ms: 0, calls: 0 } })
+    const state = { ...freshState('Perché?'), iteration: 1, sources: [{ n: 1, url: 'https://a.example/', title: 'A', text: 'fatto' }], pages: ['pagina'], gaps: ['lacuna'] }
+    state.used = { tokens: 100, micros: 5, ms: 1_000, calls: 3 }
+    saveUltraState(db, run.id, state)
+    setUltraUsed(db, run.id, { tokens: 150, micros: 7, ms: 1_200, calls: 4 }) // a call after the checkpoint
+    const saved = getUltraRun(db, run.id)!
+    expect(saved.state).toEqual(state)
+    expect(saved.used.tokens).toBe(150)
+    expect(ultraView(saved)).toMatchObject({ iteration: 2, sources: [{ url: 'https://a.example/', title: 'A' }], gaps: ['lacuna'] })
+    interruptUltraRuns(db) // the app starts again: nothing is running
+    expect(openUltraRun(db, chat.id)?.status).toBe('interrupted')
+    setUltraStatus(db, run.id, 'done')
+    expect(openUltraRun(db, chat.id)).toBeUndefined()
+    // A damaged checkpoint is dropped, not half used.
+    db.prepare('UPDATE ultra_runs SET state = ? WHERE id = ?').run('{"iteration": 1, "sources": []}', run.id)
+    expect(getUltraRun(db, run.id)!.state).toBeNull()
+    deleteChat(db, chat.id)
+    expect(db.prepare('SELECT count(*) AS n FROM ultra_runs').get()?.n).toBe(0)
   })
 })

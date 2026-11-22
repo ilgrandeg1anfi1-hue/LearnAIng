@@ -8,6 +8,8 @@ import { toTask, type Task } from './task'
 import { parseEvidence, type Evidence } from './verify'
 import type { Unit, UnitStatus } from '../shared/study'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
+import { isUltraLimits, type UltraLimits, type UltraStatus, type UltraView, type Used } from '../shared/ultra'
+import type { UltraState } from './ultra'
 
 /** `model_id`: model chosen by hand for this chat; null = automatic (router). */
 export type Chat = { id: number; title: string; created_at: number; updated_at: number; model_id: number | null }
@@ -211,7 +213,22 @@ export const migrations = [
      PRIMARY KEY (message_id, block)
    );`,
   // 11: the verification of a research answer (JSON, verify.ts; ADR 017).
-  'ALTER TABLE messages ADD COLUMN evidence TEXT;'
+  'ALTER TABLE messages ADD COLUMN evidence TEXT;',
+  // 12: Conoscenza Ultra runs (ADR 018). `state`: the checkpoint of the last iteration (JSON, ultra.ts); `used`: spending
+  // saved after every model call, possibly ahead of the checkpoint. The question is here until the run saves its messages.
+  `CREATE TABLE ultra_runs (
+     id INTEGER PRIMARY KEY,
+     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+     question TEXT NOT NULL,
+     limits TEXT NOT NULL,
+     status TEXT NOT NULL CHECK (status IN ('running', 'interrupted', 'done', 'cancelled', 'failed')),
+     state TEXT,
+     used TEXT NOT NULL,
+     error TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX ultra_runs_by_chat ON ultra_runs(chat_id, id);`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -673,4 +690,88 @@ export function updateNote(db: DatabaseSync, id: number, title: string, content:
 
 export function deleteNote(db: DatabaseSync, id: number): void {
   db.prepare('DELETE FROM notes WHERE id = ?').run(id)
+}
+
+/** A Conoscenza Ultra run as stored: `state` null until its first iteration is done (or when unreadable). */
+export type UltraRun = { id: number; chat_id: number; question: string; limits: UltraLimits; status: UltraStatus; state: UltraState | null; used: Used; error: string | null }
+type UltraRow = { id: number; chat_id: number; question: string; limits: string; status: UltraStatus; state: string | null; used: string; error: string | null }
+
+const NO_USE: Used = { tokens: 0, micros: 0, ms: 0, calls: 0 }
+const json = (text: string | null): unknown => {
+  try {
+    return text === null ? null : JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+const isUsed = (v: unknown): v is Used =>
+  typeof v === 'object' && v !== null && (['tokens', 'micros', 'ms', 'calls'] as const).every((k) => Number.isFinite((v as Record<string, unknown>)[k]))
+// The checkpoint is our own JSON: checked for the arrays the engine walks, so a damaged one is dropped, never half-used.
+const isState = (v: unknown): v is UltraState =>
+  typeof v === 'object' &&
+  v !== null &&
+  Number.isInteger((v as UltraState).iteration) &&
+  (['queries', 'gaps', 'sources', 'pages', 'visited'] as const).every((k) => Array.isArray((v as UltraState)[k])) &&
+  (v as UltraState).sources.length === (v as UltraState).pages.length
+
+function toRun(r: UltraRow): UltraRun {
+  const limits = json(r.limits)
+  const state = json(r.state)
+  const used = json(r.used)
+  if (!isUltraLimits(limits)) throw new Error(`Unreadable limits of run ${r.id}`)
+  return { ...r, limits, state: isState(state) ? state : null, used: isUsed(used) ? used : NO_USE }
+}
+
+export function createUltraRun(db: DatabaseSync, chatId: number, question: string, limits: UltraLimits): UltraRun {
+  const now = Date.now()
+  const row = db
+    .prepare("INSERT INTO ultra_runs (chat_id, question, limits, status, used, created_at, updated_at) VALUES (?, ?, ?, 'running', ?, ?, ?) RETURNING *")
+    .get(chatId, question, JSON.stringify(limits), JSON.stringify(NO_USE), now, now) as UltraRow
+  return toRun(row)
+}
+
+export function getUltraRun(db: DatabaseSync, id: number): UltraRun | undefined {
+  const row = db.prepare('SELECT * FROM ultra_runs WHERE id = ?').get(id) as UltraRow | undefined
+  return row && toRun(row)
+}
+
+/** The chat's latest run still to finish (running or interrupted), for its panel. */
+export function openUltraRun(db: DatabaseSync, chatId: number): UltraRun | undefined {
+  const row = db.prepare("SELECT * FROM ultra_runs WHERE chat_id = ? AND status IN ('running', 'interrupted') ORDER BY id DESC LIMIT 1").get(chatId) as UltraRow | undefined
+  return row && toRun(row)
+}
+
+/** The checkpoint of an iteration, with the spending it includes. */
+export function saveUltraState(db: DatabaseSync, id: number, state: UltraState): void {
+  db.prepare('UPDATE ultra_runs SET state = ?, used = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(state), JSON.stringify(state.used), Date.now(), id)
+}
+
+export function setUltraUsed(db: DatabaseSync, id: number, used: Used): void {
+  db.prepare('UPDATE ultra_runs SET used = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(used), Date.now(), id)
+}
+
+export function setUltraStatus(db: DatabaseSync, id: number, status: UltraStatus, error: string | null = null): void {
+  db.prepare('UPDATE ultra_runs SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(status, error, Date.now(), id)
+}
+
+/** At startup: runs left "running" by a crash or a forced quit can be resumed. */
+export function interruptUltraRuns(db: DatabaseSync): void {
+  db.exec("UPDATE ultra_runs SET status = 'interrupted' WHERE status = 'running'")
+}
+
+/** What the panel shows of a stored run. */
+export function ultraView(run: UltraRun): UltraView {
+  return {
+    id: run.id,
+    chat_id: run.chat_id,
+    question: run.question,
+    status: run.status,
+    limits: run.limits,
+    used: run.used,
+    iteration: (run.state?.iteration ?? 0) + 1,
+    stage: null,
+    sources: run.state?.sources.map(({ url, title }) => ({ url, title })) ?? [],
+    gaps: run.state?.gaps ?? [],
+    error: run.error
+  }
 }

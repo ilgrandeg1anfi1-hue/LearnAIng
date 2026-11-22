@@ -60,5 +60,8 @@ export function ranked<T extends Routable>(models: T[], phase: Phase, hasDocumen
   )
 }
 
+/** Automatic choice: models tried in turn when one fails before writing anything. */
+export const AUTO_ATTEMPTS = 3
+
 export const route = <T extends Routable>(models: T[], phase: Phase, hasDocuments = false): T | undefined =>
   ranked(models, phase, hasDocuments)[0]

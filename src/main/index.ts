@@ -7,16 +7,18 @@ import { citedNumbers } from '../shared/citations'
 import { translate, type Key } from '../shared/i18n'
 import { presets, searchPresets } from '../shared/presets'
 import { stripThinking } from '../shared/reply'
-import { ranked, type Phase } from '../shared/router'
+import { AUTO_ATTEMPTS, ranked, type Phase } from '../shared/router'
 import { unitStatuses, type UnitStatus } from '../shared/study'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
-import { askJson, FORMAT, languageRule, research, ResearchError, type Mode, type Report, type Source } from './research'
+import { askJson, FORMAT, languageRule, research, ResearchError, type Mode, type Page, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
 import { assessMessages, outlineMessages, studyContext, toAssessment, toOutline } from './study'
 import { plan, sendModes, taskPrompt, type SendMode } from './task'
+import { freshState, ultra } from './ultra'
+import { isUltraLimits, priceOf, usd, type UltraLimits } from '../shared/ultra'
 import { fetchPage, readable } from './web'
 import { runParse } from './worker-run'
 import {
@@ -46,6 +48,16 @@ import {
   addNote,
   addUnit,
   createChat,
+  createUltraRun,
+  getUltraRun,
+  interruptUltraRuns,
+  openUltraRun,
+  saveUltraState,
+  setUltraStatus,
+  setUltraUsed,
+  ultraView,
+  type Message,
+  type UltraRun,
   createCourse,
   deleteCourse,
   deleteNote,
@@ -100,8 +112,6 @@ const COURSE_TIMEOUT_S = 600
 // shortcut: one output cap for every chat model; models whose max output is lower reject it with a clear error. Make it model metadata if that happens.
 const CHAT_MAX_TOKENS = 16_384
 const LOCAL_PROBE_TIMEOUT = 2_000
-/** Automatic choice: models tried in turn when one fails before writing anything. */
-const AUTO_ATTEMPTS = 3
 const MODEL_FAILURES: ErrorCode[] = ['notFound', 'request', 'server', 'badResponse']
 const CHECK_TIMEOUT_S = 30
 // A local server loads the model from disk on first use: measured 46 s for a 0.5B model with Ollama.
@@ -254,10 +264,17 @@ const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip =
  * the router's choice for its phase (the next candidate if one fails). `onDelta` receives a streamed answer as it arrives.
  * `reply()`: what the result is labelled with (ADR 013): every model that answered, the first choice that failed, a cut-off answer.
  */
+/**
+ * `o` (Conoscenza Ultra, ultra.ts): `onAttempt` before each model tried charges the attempt to the run's budgets and
+ * returns the most output it may write (it throws when a budget is gone); `onDelta` counts every delta; `signal` cuts
+ * the call off (budget or deadline) and is never answered by trying the next candidate.
+ */
+type AskOptions = { signal?: AbortSignal; onAttempt?: () => number; onDelta?: (delta: string) => void }
+
 function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: string) => void) {
   const used = new Set<string>()
   const reply: Reply = { model: null, fallback_from: null, truncated: false, task: null, evidence: null }
-  const ask = async (phase: Phase, messages: ChatMessage[], stream = false) => {
+  const ask = async (phase: Phase, messages: ChatMessage[], stream = false, o: AskOptions = {}) => {
     const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
     const pinned = enabled.find((m) => m.id === pinnedId)
     const fit = ranked(enabled, phase)
@@ -265,6 +282,7 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
     if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
     let last: unknown
     for (const [i, model] of candidates.entries()) {
+      const cap = o.onAttempt?.() ?? Infinity
       let empty = false
       let text = ''
       // One stuck request (a gateway that never answers) must not hold the whole research until its overall limit.
@@ -272,12 +290,13 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
       const attempt = AbortSignal.timeout(seconds * 1000)
       try {
         const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
-        const maxTokens = RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS
+        const maxTokens = Math.min(cap, RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS)
         // Only the streamed answer is shown: a cut-off plan or extract reply just fails validation and is retried.
         const onTruncated = () => (reply.truncated ||= stream)
-        const options = { model: model.name, json: model.json && !stream, maxTokens, signal: AbortSignal.any([signal, attempt]), onTruncated }
+        const options = { model: model.name, json: model.json && !stream, maxTokens, signal: AbortSignal.any([signal, attempt, ...(o.signal ? [o.signal] : [])]), onTruncated }
         for await (const delta of p.stream(messages, options)) {
           text += delta
+          o.onDelta?.(delta)
           // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
           if (stream) onDelta?.(delta)
         }
@@ -289,7 +308,7 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
         empty = true
         throw new Error(t('provider.empty'))
       } catch (e) {
-        if (signal.aborted) throw e
+        if (signal.aborted || o.signal?.aborted) throw e
         last = attempt.aborted ? new Error(t('models.checkTimeout', { seconds: String(seconds) })) : explain(e)
         // Only failures of the model itself flag it, as in chat.
         if (empty || (e instanceof ProviderError && MODEL_FAILURES.includes(e.code))) setModelCheck(db, model.id, messageOf(last))
@@ -300,6 +319,30 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
     throw last
   }
   return { ask, reply: (): Reply => ({ ...reply, model: [...used].join(', ') || null }) }
+}
+
+/** Downloads a page and extracts its main text (web.ts). */
+async function readPage(url: string, signal: AbortSignal): Promise<Page> {
+  const page = await fetchPage(url, { signal, allowed: pageAllowed })
+  // Stop must not wait for the reader (up to READABLE_TIMEOUT_MS): its worker ends on its own timer.
+  const stopped = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  return { url: page.url, ...(await Promise.race([readable(page), stopped])) }
+}
+
+/**
+ * A research report saved with its question. `notes`: said right under the answer, not folded away (ADR 014);
+ * `folded`: the check of its sources, folded until opened. Only numbers of sources it was given become citations.
+ */
+function saveReport(chatId: number, question: string, answer: string, sources: Source[], notes: string[], folded: string[], reply: Reply): [Message, Message] {
+  const warnings = notes.map((n) => `\n\n> ⚠ ${n}`).join('')
+  const inside = folded.filter(Boolean).join('\n\n')
+  // marked keeps Markdown between the HTML lines.
+  const details = inside ? `\n\n<details>\n<summary>${t('research.analysis')}</summary>\n\n${inside}\n\n</details>` : ''
+  const report = `${answer}${warnings}${details}`
+  const citations = citedNumbers(report)
+    .filter((n) => n >= 1 && n <= sources.length)
+    .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
+  return [addMessage(db, chatId, 'user', question), addMessage(db, chatId, 'assistant', report, citations, sources, reply)]
 }
 
 /** One research run for a chat message (src/main/research.ts). Progress goes to the renderer as `research:progress`. */
@@ -313,12 +356,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
   const result = await research(question, mode, {
     ask,
     search: (query, count) => search.search(query, count, signal),
-    read: async (url) => {
-      const page = await fetchPage(url, { signal, allowed: pageAllowed })
-      // Stop must not wait for the reader (up to READABLE_TIMEOUT_MS): its worker ends on its own timer.
-      const stopped = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
-      return { url: page.url, ...(await Promise.race([readable(page), stopped])) }
-    },
+    read: (url) => readPage(url, signal),
     progress: (p) => {
       if (!wc.isDestroyed()) wc.send('research:progress', chatId, p)
     },
@@ -335,6 +373,86 @@ function provider(id: number) {
 
 /** Generation in progress per chat, so the renderer can stop it. */
 const running = new Map<number, AbortController>()
+
+/** Before a Conoscenza Ultra run starts: the chat exists, is free, and research can run. */
+function ultraReady(chatId: number) {
+  const chat = getChat(db, chatId)
+  if (!chat) throw new Error(`Unknown chat ${chatId}`)
+  if (running.has(chatId)) throw new Error(t('chat.busy'))
+  const engine = getSearchEngine(db)
+  if (!engine) throw new Error(t('research.noEngine'))
+  return { chat, engine }
+}
+
+/**
+ * Runs or resumes a Conoscenza Ultra research (ultra.ts, ADR 018); progress goes to the renderer as `ultra:progress`.
+ * Resolves to the question and its report, or null when stopped. Stopped, quit or crashed, and failed on a model or
+ * network error, the run stays `interrupted`: resumable from its last iteration, with its budgets. A run that found
+ * nothing usable, or whose budget did not allow even one report, is `failed`.
+ */
+async function runUltra(run: UltraRun, wc: WebContents): Promise<[Message, Message] | null> {
+  const id = run.chat_id
+  const { chat, engine } = ultraReady(id)
+  const controller = new AbortController()
+  running.set(id, controller)
+  setUltraStatus(db, run.id, 'running')
+  try {
+    const history = listMessages(db, id).map(({ role, content }) => ({ role, content }))
+    const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+    const { ask, reply } = asker(chat.model_id, controller.signal)
+    // No checkpoint yet (stopped in iteration 1): the iteration starts over, but what it spent still counts.
+    const saved = { ...(run.state ?? freshState(run.question)), used: run.used }
+    const result = await ultra(
+      run.question,
+      run.limits,
+      {
+        ask: (c) => ask(c.phase, c.messages, c.stream, c),
+        search: (query, count, signal) => search.search(query, count, signal),
+        read: readPage,
+        spent: (used) => setUltraUsed(db, run.id, used),
+        checkpoint: (state) => saveUltraState(db, run.id, state),
+        progress: (p) => !wc.isDestroyed() && wc.send('ultra:progress', id, p),
+        signal: controller.signal,
+        price: priceOf(listModels(db), chat.model_id, AUTO_ATTEMPTS)
+      },
+      history,
+      saved
+    )
+    setUltraUsed(db, run.id, result.used)
+    setUltraStatus(db, run.id, 'done')
+    if (!getChat(db, id)) return null
+    const { answer, analysis, sources, unchecked, evidence, stop, state, used, truncated } = result
+    const lang = settings().language
+    const limits = run.limits
+    const notes = [
+      unchecked.length && t('research.unchecked', { numbers: unchecked.join(', ') }),
+      stop !== 'complete' && t('ultra.stopped', { reason: t(`ultra.stop.${stop}`) })
+    ].filter((n): n is string => Boolean(n))
+    const summary = [
+      `**${t('mode.ultra')}**`,
+      '',
+      `- ${t('ultra.iterations', { used: String(state.iteration), limit: String(limits.iterations) })}`,
+      `- ${t('ultra.sources', { used: String(sources.length), limit: String(limits.sources) })}`,
+      `- ${t('ultra.tokens', { used: used.tokens.toLocaleString(lang), limit: limits.tokens.toLocaleString(lang) })}`,
+      `- ${t('ultra.cost', { used: usd(used.micros, lang), limit: usd(limits.cost * 1e6, lang) })}`,
+      `- ${t('ultra.time', { used: String(Math.ceil(used.ms / 60_000)), limit: String(limits.minutes) })}`,
+      `- ${t('ultra.stop', { reason: t(`ultra.stop.${stop}`) })}`
+    ].join('\n')
+    const open = stop !== 'complete' && state.gaps.length ? `**${t('ultra.gaps')}**\n\n${state.gaps.map((g) => `- ${g}`).join('\n')}` : ''
+    return saveReport(id, run.question, answer, sources, notes, [analysis ?? '', summary, open], { ...reply(), truncated: truncated || reply().truncated, evidence })
+  } catch (e) {
+    if (controller.signal.aborted) {
+      // Stop, quit, chat deleted: no new operation starts (ultra.ts); the run can be resumed or discarded.
+      if (getUltraRun(db, run.id)) setUltraStatus(db, run.id, 'interrupted')
+      return null
+    }
+    const error = explain(e)
+    setUltraStatus(db, run.id, e instanceof ResearchError ? 'failed' : 'interrupted', messageOf(error))
+    throw error
+  } finally {
+    running.delete(id)
+  }
+}
 
 async function confirmOpenExternal(url: string): Promise<void> {
   if (!isExternalUrl(url)) return
@@ -410,6 +528,8 @@ app.whenReady().then(() => {
   try {
     if (dataDirError) throw dataDirError
     db = openDb(file)
+    // Nothing runs before the window opens: a run still "running" was stopped by a crash or a forced quit.
+    interruptUltraRuns(db)
   } catch (e) {
     // Never fall back to a fresh database elsewhere: the user's data must stay where they expect it.
     const lang = app.getLocale().startsWith('it') ? 'it' : 'en'
@@ -497,19 +617,11 @@ app.whenReady().then(() => {
       }
       if (result) {
         if (!getChat(db, id)) return null // chat deleted meanwhile
-        // Model output is checked: only numbers of sources it was actually given become citations.
         const { answer, analysis, sources, reply, unchecked, angles, evidence } = result
-        // Numbers the code could not find in the cited sources: said right under the answer, not folded away (ADR 014).
-        const warning = unchecked.length ? `\n\n> ⚠ ${t('research.unchecked', { numbers: unchecked.join(', ') })}` : ''
+        // Numbers the code could not find in the cited sources.
+        const notes = unchecked.length ? [t('research.unchecked', { numbers: unchecked.join(', ') })] : []
         const explored = angles.length ? `**${t('research.angles')}**\n\n${angles.map((a) => `- ${a}`).join('\n')}` : ''
-        const folded = [analysis, explored].filter(Boolean).join('\n\n')
-        // The answer first; the check of its sources stays folded until opened. marked keeps Markdown between the HTML lines.
-        const details = folded ? `\n\n<details>\n<summary>${t('research.analysis')}</summary>\n\n${folded}\n\n</details>` : ''
-        const report = `${answer}${warning}${details}`
-        const citations = citedNumbers(report)
-          .filter((n) => n >= 1 && n <= sources.length)
-          .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
-        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources, { ...reply, task, evidence })]
+        return saveReport(id, content as string, answer, sources, notes, [analysis ?? '', explored], { ...reply, task, evidence })
       }
       const enabled = listModels(db).filter((m) => m.enabled)
       const pinned = enabled.find((m) => m.id === chat.model_id)
@@ -612,6 +724,29 @@ app.whenReady().then(() => {
     }
   )
   handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())
+
+  // Conoscenza Ultra (ADR 018). Stop is messages:cancel, like every other answer.
+  handle('ultra:get', (a) => a.length === 1 && isId(a[0]), (chatId) => {
+    const run = openUltraRun(db, chatId as number)
+    return run ? ultraView(run) : null
+  })
+  handle(
+    'ultra:start',
+    (a) => a.length === 3 && isId(a[0]) && isText(a[1], MESSAGE_MAX) && isUltraLimits(a[2]),
+    (chatId, question, limits, sender) => {
+      ultraReady(chatId as number) // checked before a run row exists
+      return runUltra(createUltraRun(db, chatId as number, question as string, limits as UltraLimits), sender as WebContents)
+    }
+  )
+  handle('ultra:resume', (a) => a.length === 1 && isId(a[0]), (runId, sender) => {
+    const run = getUltraRun(db, runId as number)
+    if (!run || run.status !== 'interrupted') throw new Error(`No interrupted run ${runId}`)
+    return runUltra(run, sender as WebContents)
+  })
+  handle('ultra:discard', (a) => a.length === 1 && isId(a[0]), (runId) => {
+    const run = getUltraRun(db, runId as number)
+    if (run?.status === 'interrupted') setUltraStatus(db, run.id, 'cancelled')
+  })
 
   // Study courses (ADR 015). The outline and the assessment are validated JSON from the model; the rest is plain data.
   handle('courses:list', (a) => a.length === 0, () => listCourses(db))
