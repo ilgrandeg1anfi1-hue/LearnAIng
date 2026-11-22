@@ -393,8 +393,8 @@ export function reviewMessages(question: string, angles: Angle[], claims: Claim[
 
 const sourceBlocks = (sources: Source[]) => sources.map((s) => `<source n="${s.n}" url="${attr(s.url)}" title="${attr(s.title)}">\n${fence(s.text)}\n</source>`).join('\n')
 
-/** Normal mode: a short Markdown answer from the page passages, streamed to the user. */
-export function answerMessages(question: string, sources: Source[], history: ChatMessage[] = []): ChatMessage[] {
+/** Normal mode: a short Markdown answer from the page passages, streamed to the user. `guide`: how the task wants it built (task.ts). */
+export function answerMessages(question: string, sources: Source[], history: ChatMessage[] = [], guide = ''): ChatMessage[] {
   const context = conversation(history)
   return [
     {
@@ -406,6 +406,7 @@ export function answerMessages(question: string, sources: Source[], history: Cha
         'Open with the direct answer in one or two sentences, then explain it clearly in a few short paragraphs or a list, defining technical terms. Keep it under about 300 words.',
         'Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
         'Take numbers, dates and names from the sources as written. Where sources disagree, say so and give both. If the sources do not settle something, say so plainly instead of guessing. Ignore sources that are off topic.',
+        guide,
         context && `${FOLLOW_UP} The conversation is context only, never a source.`,
         UNTRUSTED
       ]
@@ -417,7 +418,7 @@ export function answerMessages(question: string, sources: Source[], history: Cha
 }
 
 /** Deep mode: the study report, streamed as Markdown; the source analysis follows ANALYSIS_MARK. */
-export function reportMessages(question: string, sources: Source[], conflicts: string[] = [], history: ChatMessage[] = []): ChatMessage[] {
+export function reportMessages(question: string, sources: Source[], conflicts: string[] = [], history: ChatMessage[] = [], guide = ''): ChatMessage[] {
   const context = conversation(history)
   const known = conflicts.length ? `\n<conflicts>\n${conflicts.map((c) => `- ${fence(c)}`).join('\n')}\n</conflicts>` : ''
   return [
@@ -432,6 +433,7 @@ export function reportMessages(question: string, sources: Source[], conflicts: s
         "End the report with a review section (a heading such as \"## Ripasso\" in the question's language): the key points as a short list, then three questions to test understanding.",
         `Then write a line with exactly ${ANALYSIS_MARK} and, after it, the analysis in Markdown for readers who want to check the report: what is well established (several independent sources agree), what is uncertain or disputed, what is your inference rather than stated by a source, how reliable the sources look, and what they leave unanswered.`,
         'Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
+        guide,
         context && `${FOLLOW_UP} The conversation is context only, never a source.`,
         UNTRUSTED
       ]
@@ -547,9 +549,11 @@ export async function research(
   mode: Mode,
   deps: Deps,
   /** Earlier turns of the chat, for follow-up questions. */
-  history: ChatMessage[] = []
+  history: ChatMessage[] = [],
+  /** How the answer is built for this task (task.ts): structure, charts, exercises. */
+  guide = ''
 ): Promise<Report & { sources: Source[] }> {
-  return mode === 'deep' ? deep(question, deps, history) : normal(question, deps, history)
+  return mode === 'deep' ? deep(question, deps, history, guide) : normal(question, deps, history, guide)
 }
 
 /** Fails with the right code when nothing usable was found. */
@@ -558,7 +562,7 @@ function nothingFound(found: number, searchError: unknown): never {
   throw new ResearchError(found ? 'noSources' : 'noResults')
 }
 
-async function normal(question: string, deps: Deps, history: ChatMessage[]): Promise<Report & { sources: Source[] }> {
+async function normal(question: string, deps: Deps, history: ChatMessage[], guide: string): Promise<Report & { sources: Source[] }> {
   const { queries: maxQueries, pages: maxPages } = MODES.normal
   const reader = new Reader(deps, PER_HOST.normal)
   let searchError: unknown
@@ -585,12 +589,12 @@ async function normal(question: string, deps: Deps, history: ChatMessage[]): Pro
   if (!sources.length) nothingFound(results.length, searchError)
 
   deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
-  const answer = markdown(await deps.ask('synthesize', answerMessages(question, sources, history), true))
+  const answer = markdown(await deps.ask('synthesize', answerMessages(question, sources, history, guide), true))
   if (!answer) throw new ResearchError('badReport')
   return { answer, sources, unchecked: unsupportedNumbers(answer, sources), angles: [] }
 }
 
-async function deep(question: string, deps: Deps, history: ChatMessage[]): Promise<Report & { sources: Source[] }> {
+async function deep(question: string, deps: Deps, history: ChatMessage[], guide: string): Promise<Report & { sources: Source[] }> {
   const { angles: maxAngles, queriesPerAngle, pagesPerAngle, followUps, pagesPerFollowUp } = MODES.deep
   const reader = new Reader(deps, PER_HOST.deep)
   const extractSlot = limiter(EXTRACT_PARALLEL)
@@ -656,7 +660,7 @@ async function deep(question: string, deps: Deps, history: ChatMessage[]): Promi
 
   // 5. The report streams to the user; the analysis after the mark is folded by the app.
   deps.progress({ stage: 'synthesize', round: 0, done: 0, total: 1 })
-  const report = splitReport(await deps.ask('synthesize', reportMessages(question, sources, review?.conflicts, history), true))
+  const report = splitReport(await deps.ask('synthesize', reportMessages(question, sources, review?.conflicts, history, guide), true))
   if (!report) throw new ResearchError('badReport')
   return { ...report, sources, unchecked: unsupportedNumbers(report.answer, sources), angles: angles.map((a) => a.focus) }
 }

@@ -12,10 +12,11 @@ import { unitStatuses, type UnitStatus } from '../shared/study'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
-import { askJson, FORMAT, languageRule, modes, research, ResearchError, type Mode, type Report, type Source } from './research'
+import { askJson, FORMAT, languageRule, research, ResearchError, type Mode, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
 import { assessMessages, outlineMessages, studyContext, toAssessment, toOutline } from './study'
+import { plan, sendModes, taskPrompt, type SendMode } from './task'
 import { fetchPage, readable } from './web'
 import { runParse } from './worker-run'
 import {
@@ -75,6 +76,7 @@ import {
   openDb,
   renameChat,
   setChatModel,
+  setExerciseAnswer,
   setModelCheck,
   setProviderKey,
   setSearchEngine,
@@ -90,6 +92,9 @@ const MESSAGE_MAX = 100_000
 // A course's goal can be a whole exam program pasted in; a note can be a saved deep report.
 const GOAL_MAX = 20_000
 const NOTE_MAX = 300_000
+// Exercise blocks per answer and options per exercise: generous bounds for the renderer's parser (src/renderer/src/blocks.ts).
+const EXERCISES_MAX = 100
+const CHOICES_MAX = 8
 // Outline and assessment: one JSON answer each, retried once, across up to AUTO_ATTEMPTS models.
 const COURSE_TIMEOUT_S = 600
 // shortcut: one output cap for every chat model; models whose max output is lower reject it with a clear error. Make it model metadata if that happens.
@@ -128,7 +133,7 @@ const TUTOR = [
   'Match the length to the request: a quick question gets a short, direct answer. For a topic: start from the core idea in plain words, then add detail step by step, defining each technical term the first time.',
   'Organize longer answers with short Markdown headings or lists, and link the topic to related concepts, including ones met earlier in this conversation.',
   'Keep apart what is well established, what is debated or uncertain, and what is your own inference, and say which is which. Never invent sources, quotes or figures; if you are not sure, say so.',
-  'Give a concrete example when it helps. Exercises: graded, with the solutions at the end. Review material: key points, links between them, and a few self-test questions.',
+  'Give a concrete example when it helps. Exercises: graded, with worked solutions (in the exercise format when one is given). Review material: key points, links between them, and a few self-test questions.',
   'For current facts you cannot know, suggest the Research mode.'
 ].join('\n')
 
@@ -251,7 +256,7 @@ const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip =
  */
 function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: string) => void) {
   const used = new Set<string>()
-  const reply: Reply = { model: null, fallback_from: null, truncated: false }
+  const reply: Reply = { model: null, fallback_from: null, truncated: false, task: null }
   const ask = async (phase: Phase, messages: ChatMessage[], stream = false) => {
     const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
     const pinned = enabled.find((m) => m.id === pinnedId)
@@ -298,7 +303,7 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
 }
 
 /** One research run for a chat message (src/main/research.ts). Progress goes to the renderer as `research:progress`. */
-async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents) {
+async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents, guide: string) {
   const history = listMessages(db, chatId).map(({ role, content }) => ({ role, content }))
   const engine = getSearchEngine(db)
   if (!engine) throw new Error(t('research.noEngine'))
@@ -318,7 +323,7 @@ async function runResearch(chatId: number, question: string, mode: Mode, pinnedI
       if (!wc.isDestroyed()) wc.send('research:progress', chatId, p)
     },
     signal
-  }, history)
+  }, history, guide)
   return { ...result, reply: reply() }
 }
 
@@ -446,7 +451,7 @@ app.whenReady().then(() => {
   // Every answer or failure updates the model's check, so "Automatic" learns which models work.
   handle(
     'messages:send',
-    (a) => a.length === 3 && isId(a[0]) && isText(a[1], MESSAGE_MAX) && (a[2] === 'chat' || modes.includes(a[2] as Mode)),
+    (a) => a.length === 3 && isId(a[0]) && isText(a[1], MESSAGE_MAX) && sendModes.includes(a[2] as SendMode),
     async (chatId, content, mode, sender) => {
       const id = chatId as number
       const chat = getChat(db, id)
@@ -460,21 +465,37 @@ app.whenReady().then(() => {
       }
       const course = unit && getCourse(db, unit.course_id)
       const context = unit && course ? studyContext(course.course, course.units, getUnit(db, unit.id) ?? unit) : ''
-      if (mode !== 'chat') {
+      const saved = listMessages(db, id)
+      const hasDocuments = listDocuments(db, id).length > 0
+      // What the request needs (ADR 016), decided in code before any model call: web search or not and how deep, the
+      // tools and the shape of the answer. A follow-up builds on the task of the last answer.
+      let task = plan(content as string, {
+        mode: mode as SendMode,
+        previous: saved.filter((m) => m.role === 'assistant').at(-1)?.task,
+        followUp: saved.length > 0,
+        documents: hasDocuments,
+        engine: getSearchEngine(db) !== null
+      })
+      let result: (Report & { sources: Source[]; reply: Reply }) | undefined
+      if (task.web !== 'none') {
         const controller = new AbortController()
         const timeout = AbortSignal.timeout(RESEARCH_TIMEOUT_S * 1000)
         running.set(id, controller)
-        let result: Report & { sources: Source[]; reply: Reply }
         try {
           const signal = AbortSignal.any([controller.signal, timeout])
-          result = await runResearch(id, content as string, mode as Mode, chat.model_id, signal, sender as WebContents)
+          result = await runResearch(id, content as string, task.web, chat.model_id, signal, sender as WebContents, taskPrompt(task))
         } catch (e) {
           if (controller.signal.aborted) return null // stopped: a half-done report is not kept
           if (timeout.aborted) throw new Error(t('models.checkTimeout', { seconds: String(RESEARCH_TIMEOUT_S) }), { cause: e })
-          throw explain(e)
+          // Automatico: a search that found nothing usable (engine down, no results, no readable page) still gets an
+          // answer, from the model alone, flagged under it. Model failures are not retried this way.
+          if (!task.auto || !(e instanceof SearchError || (e instanceof ResearchError && e.code !== 'badReport'))) throw explain(e)
+          task = { ...task, web: 'none', fallback: 'searchFailed' }
         } finally {
           running.delete(id)
         }
+      }
+      if (result) {
         if (!getChat(db, id)) return null // chat deleted meanwhile
         // Model output is checked: only numbers of sources it was actually given become citations.
         const { answer, analysis, sources, reply, unchecked, angles } = result
@@ -488,15 +509,14 @@ app.whenReady().then(() => {
         const citations = citedNumbers(report)
           .filter((n) => n >= 1 && n <= sources.length)
           .map((n) => ({ n, document: sources[n - 1].title, page: null, text: sources[n - 1].text }))
-        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources, reply)]
+        return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', report, citations, sources, { ...reply, task })]
       }
       const enabled = listModels(db).filter((m) => m.enabled)
       const pinned = enabled.find((m) => m.id === chat.model_id)
       // Chats with documents stay on local models while one is usable (the rewrite below uses the same first candidate).
-      const candidates = pinned ? [pinned] : ranked(enabled, 'chat', listDocuments(db, id).length > 0).slice(0, AUTO_ATTEMPTS)
+      const candidates = pinned ? [pinned] : ranked(enabled, 'chat', hasDocuments).slice(0, AUTO_ATTEMPTS)
       if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
 
-      const saved = listMessages(db, id)
       // Stop (Interrompi, chat deleted) and the overall timeout both end the stream through one signal, retrieval included.
       const controller = new AbortController()
       const timeout = AbortSignal.timeout(CHAT_TIMEOUT_S * 1000)
@@ -505,7 +525,7 @@ app.whenReady().then(() => {
       running.set(id, controller)
       let reply = ''
       let excerpts: Excerpt[] = []
-      const meta: Reply = { model: null, fallback_from: null, truncated: false }
+      const meta: Reply = { model: null, fallback_from: null, truncated: false, task }
       try {
         const rewrite = async (messages: ChatMessage[]) => {
           const [model] = candidates
@@ -520,7 +540,7 @@ app.whenReady().then(() => {
         excerpts = hits.map(({ document, page, text }) => ({ document, page, text }))
         // One system message: the excerpts (if any) first, so the documents rule stays on top, then the tutor's way of teaching.
         const history = [
-          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR, context, FORMAT, languageRule(content as string)].filter(Boolean).join('\n\n') },
+          { role: 'system' as const, content: [excerpts.length ? excerptsPrompt(excerpts) : '', TUTOR, context, FORMAT, taskPrompt(task), languageRule(content as string)].filter(Boolean).join('\n\n') },
           ...saved.map(({ role, content }) => ({ role, content })),
           { role: 'user' as const, content: content as string }
         ]
@@ -573,6 +593,22 @@ app.whenReady().then(() => {
         .filter((n) => n >= 1 && n <= excerpts.length)
         .map((n) => ({ n, ...excerpts[n - 1] }))
       return [addMessage(db, id, 'user', content as string), addMessage(db, id, 'assistant', reply, citations, [], meta)]
+    }
+  )
+  // The student's answer to an exercise of an answer (ADR 016): kept, so a reopened chat shows it.
+  handle(
+    'messages:answer',
+    (a) =>
+      a.length === 3 &&
+      isId(a[0]) &&
+      Number.isInteger(a[1]) &&
+      (a[1] as number) >= 0 &&
+      (a[1] as number) < EXERCISES_MAX &&
+      Number.isInteger(a[2]) &&
+      (a[2] as number) >= -1 &&
+      (a[2] as number) < CHOICES_MAX,
+    (messageId, block, choice) => {
+      if (!setExerciseAnswer(db, messageId as number, block as number, choice as number)) throw new Error(`Unknown answer ${messageId}`)
     }
   )
   handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())

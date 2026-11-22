@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Fase 4.5 — Core Experience: completata** (2026-11-22, versione 0.6.0, branch `fase4.5`, ADR 016). Modalità Automatica con motore dei compiti, risposte strutturate per tipo di richiesta, grafici SVG ed esercizi interattivi salvati, azioni di studio contestuali. Verifica completa verde (vedi la sezione sotto). Verificato con i mock; prova con modelli reali ancora da fare. Tag `fase4.5` (locale, non pushato).
+
 **Studio e Ricerca (blocchi 2–4): completato** (2026-11-21, versione 0.5.0, branch `studio-ricerca`). Qualità e resa (ADR 013), Ricerca profonda multi-agente (ADR 014), percorsi di studio (ADR 015). Verifica completa verde: `npm run lint`; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati; `npm run dist:local` verde. Verificato con i mock; prove dal vivo con modelli reali ancora da fare (vedi Prossimi passi). Tag `v0.5.0` (locale, non pushato).
 
 **Fase 4 — Research Engine: completata** (2026-11-21, versione 0.4.0, branch `fase4`). Verifica di fine fase verde (vedi "Verifica di chiusura Fase 4"). Chiusa con limiti noti (`docs/fase4-problemi-aperti.md`). Tag `v0.4.0-fase4` (locale, non pushato). Prossimo: piano "Studio e Ricerca" (qualità e resa → Ricerca profonda multi-agente → sistema di apprendimento).
@@ -231,11 +233,38 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - **Verifica:** `npm run lint` verde; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati (nuovo `e2e/courses.spec.ts`, contrasto delle nuove viste in `e2e/theme.spec.ts`); `npm run dist:local` verde.
 - **Limiti:** valutazione affidata al modello, sugli ultimi scambi della chat; il contesto del percorso arriva solo alla modalità Chat (Ricerca e Ricerca profonda in un argomento usano solo la cronologia); niente ripetizione dilazionata, riordino o esportazione dei percorsi (scartati in ADR 015); non provato dal vivo con un modello reale (servizi esterni instabili, vedi blocco 3).
 
+## Fase 4.5 — Core Experience (2026-11-22, ADR 016)
+- **Motore dei compiti** in `src/main/task.ts`, puro e senza chiamate al modello:
+  - `plan()`: intenti, profondità, web, passaggi, verifica, grafico, esercizi, semplificazione e ripiego;
+  - `taskPrompt()`: come si costruisce la risposta;
+  - `toTask()`: validazione del compito riletto dal DB.
+
+  Il compito entra in `messages:send`: la modalità `auto` è predefinita e manda al web solo le richieste che lo chiedono; `taskPrompt` si aggiunge al prompt del tutor e al `guide` delle Ricerche (`research.ts`). Se manca il motore, o la ricerca fallisce, Automatica risponde in chat con un avviso.
+- **Blocchi delle risposte** in `src/renderer/src/blocks.ts`, puro: ```` ```chart ```` (JSON validato) ed ```` ```exercise ```` (formato a righe), con un parser di espressioni senza `eval`. `Prose` (`ui.tsx`) disegna grafici SVG ed esercizi; `renderMarkdown` ha l'opzione `inline` per le opzioni degli esercizi.
+- **Persistenza**: migrazione 10 con `messages.task` (JSON) e `exercise_answers` (CASCADE con il messaggio), e canale `messages:answer`.
+- **UI**: modalità Automatica, azioni Prosegui l'analisi, Semplifica, Esempi, Esercizi e Grafico, riepilogo del compito e avvisi di ripiego sotto la risposta. In `App.tsx`, `t` è stabile (`useCallback`) così le risposte memoizzate non si ridisegnano a ogni tasto.
+- **Difetti trovati dai test e corretti**:
+  - nel parser di espressioni, `constructor` e `__proto__` arrivavano a `Object.prototype`;
+  - lo slider non mostrava cambiamenti perché l'asse y si riscalava;
+  - con quattro modalità il composer usciva dallo schermo a 408 px;
+  - "Go deeper" e "self-test questions" non erano riconosciuti;
+  - il testo del ripasso ("risposta breve") veniva letto come richiesta rapida.
+- **Verifica:** `npm run lint` verde; `npm test` **387 passati**; `npm run test:e2e` **22 passati, 3 saltati** (nuovo `e2e/core.spec.ts`, Automatica in `research.spec.ts`, grafici ed esercizi nel contrasto); `npm run dist:local` verde.
+- **Limiti:**
+  - classificatore solo IT/EN;
+  - niente immagini (CSP e privacy);
+  - diagrammi non cartesiani ancora testuali;
+  - slider non salvati;
+  - un tentativo per esercizio;
+  - qualità dei blocchi dipendente dal modello (un blocco non valido si vede come codice);
+  - non provato con modelli reali.
+
 ## Verifica di chiusura Fase 4 (2026-11-21)
 - `npm run lint` verde; `npm test` **277 passati**; `npm run test:e2e` **13 passati, 3 saltati** (portable, Store, prova reale); `npm run dist:local` verde; gitleaks dall'hook pre-commit.
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
 
 ## Prossimi passi
+- Prova dal vivo della Fase 4.5 con un modello grande: formati ```` ```chart ```` / ```` ```exercise ```` rispettati, classificazione su domande reali e falsi positivi del web in Automatica (es. "prezzo" in un problema di matematica).
 - Piano "Studio e Ricerca" (richiesta dell'utente del 2026-11-21): blocchi 2 (qualità e resa), 3 (Ricerca profonda multi-agente) e 4 (percorsi di studio) fatti e verificati con i mock.
 - Prova dal vivo dei percorsi di studio con un modello grande: qualità della struttura generata, della guida del tutor e della valutazione.
 - Ripetere la Ricerca profonda dal vivo (blocco 3) con un modello grande quando FREELLMAPI e i motori di SearXNG tornano disponibili; valutare copertura, contraddizioni trovate e falsi allarmi del controllo dei numeri.

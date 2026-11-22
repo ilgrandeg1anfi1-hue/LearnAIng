@@ -26,6 +26,7 @@ import {
   renameChat,
   searchChunks,
   setChatModel,
+  setExerciseAnswer,
   setProviderKey,
   setSearchEngine,
   setSearchKey,
@@ -33,6 +34,7 @@ import {
   syncModels,
   updateModel
 } from './store'
+import { plan } from './task'
 
 const version = (db: DatabaseSync) => Number(db.prepare('PRAGMA user_version').get()?.user_version)
 const createChatV1 = (db: DatabaseSync) =>
@@ -47,7 +49,7 @@ describe('migrations', () => {
     expect(version(db)).toBe(migrations.length)
     expect(tables(db)).toEqual([
       'chats', 'chunks', 'chunks_fts', 'chunks_fts_config', 'chunks_fts_data', 'chunks_fts_docsize', 'chunks_fts_idx',
-      'citations', 'courses', 'documents', 'messages', 'models', 'notes', 'provider_keys', 'providers', 'search_engine', 'search_key',
+      'citations', 'courses', 'documents', 'exercise_answers', 'messages', 'models', 'notes', 'provider_keys', 'providers', 'search_engine', 'search_key',
       'settings', 'sources', 'units'
     ])
   })
@@ -233,6 +235,28 @@ describe('repository', () => {
       { model: 'small-1b', fallback_from: 'big', truncated: true },
       { model: null, fallback_from: null, truncated: false }
     ])
+  })
+
+  it('keeps the task behind an answer and the answers to its exercises, last one wins (ADR 016)', () => {
+    const a = createChat(db, 'a')
+    const task = plan('Dammi 3 esercizi sulle frazioni', { mode: 'auto', followUp: false, documents: false, engine: false })
+    const q = addMessage(db, a.id, 'user', 'q')
+    const r = addMessage(db, a.id, 'assistant', 'r', [], [], { model: 'm', task })
+    expect(r).toMatchObject({ task, answers: [] })
+    expect(setExerciseAnswer(db, r.id, 1, 2)).toBe(true)
+    expect(setExerciseAnswer(db, r.id, 0, -1)).toBe(true)
+    expect(setExerciseAnswer(db, r.id, 1, 0)).toBe(true)
+    expect(setExerciseAnswer(db, q.id, 0, 0)).toBe(false) // a question has no exercises
+    expect(setExerciseAnswer(db, 999, 0, 0)).toBe(false)
+    expect(listMessages(db, a.id).map((m) => [m.task, m.answers])).toEqual([
+      [null, []],
+      [task, [{ block: 0, choice: -1 }, { block: 1, choice: 0 }]]
+    ])
+    // A task that no longer validates (hand-edited, or from a newer app) reads as none rather than breaking the chat.
+    db.prepare("UPDATE messages SET task = '{\"intents\":[\"magic\"]}' WHERE id = ?").run(r.id)
+    expect(listMessages(db, a.id)[1].task).toBeNull()
+    deleteChat(db, a.id)
+    expect(db.prepare('SELECT count(*) AS n FROM exercise_answers').get()?.n).toBe(0)
   })
 
   it('rejects messages for a missing chat or with an unknown role', () => {

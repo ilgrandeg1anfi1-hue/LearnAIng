@@ -4,6 +4,20 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 
 ## [Non rilasciato]
 
+## [0.6.0] - 2026-11-22
+### Aggiunto
+- Modalità **Automatica**, ora predefinita (ADR 016). Il motore dei compiti (`task.ts`) capisce da solo se la richiesta è una ricerca, una spiegazione, matematica, scienze, esercizi, un confronto, una guida o una lezione, anche più cose insieme. Sceglie la profondità (rapida, normale, approfondita), il web (nessuno, Ricerca, Ricerca profonda) e gli strumenti (passaggi, autoverifica, grafici, esercizi), senza chiamate in più al modello. Chat, Ricerca e Ricerca profonda restano selezionabili a mano.
+- Risposte costruite per tipo di richiesta: spiegazioni progressive, passaggi in LaTeX con verifica finale, leggi con unità e misconcezioni, tabelle di confronto, guide passo passo con controlli, lezioni con domande di verifica.
+- **Grafici** disegnati dall'app in SVG: funzioni (con slider per i parametri), linee, punti e barre. Hanno la palette validata per il daltonismo in tema chiaro e scuro, la legenda, i valori al passaggio del mouse e la tabella dei dati. Il modello li propone solo quando servono.
+- **Esercizi interattivi**: scelta multipla o domanda aperta, con formule, Verifica, Suggerimento e Mostra la soluzione. Le soluzioni restano nascoste finché non si chiedono. Le risposte si salvano e la chat riaperta mostra gli esercizi come erano stati lasciati.
+- Nuove azioni di studio: **Prosegui l'analisi**, **Semplifica**, **Esempi**, **Esercizi** e **Grafico** (solo dove un grafico aiuta). Mantengono la materia della risposta precedente e non avviano nuove ricerche web.
+- Sotto le risposte di Automatica: cosa è stato scelto (es. "spiegazione, scienze"). Quando serviva il web ma non c'è un motore di ricerca, o la ricerca non ha trovato pagine utilizzabili, c'è un avviso e la risposta arriva comunque dal modello.
+
+### Modificato
+- "Esempi ed esercizi" diviso in **Esempi** ed **Esercizi**; il riassunto per il ripasso propone le domande di autoverifica come esercizi interattivi.
+- Composer stretto: Ricerca e Ricerca profonda mostrano solo l'icona (il nome resta per i lettori di schermo e nel suggerimento).
+- Migrazione 10: compito di ogni risposta (`messages.task`) e risposte agli esercizi (`exercise_answers`).
+
 ## [0.5.0] - 2026-11-21
 ### Aggiunto
 - Formule matematiche, fisiche e chimiche rese come MathML (KaTeX con mhchem): `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, `\ce{…}`; i prezzi con il dollaro restano testo; il TeX non valido appare come codice (ADR 013).

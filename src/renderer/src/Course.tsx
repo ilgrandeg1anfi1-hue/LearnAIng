@@ -385,7 +385,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
                       </span>
                     )}
                   </header>
-                  <Prose content={n.content} />
+                  <Prose content={n.content} t={t} />
                 </article>
               )}
             </li>

@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import type { Chat, Citation, Course, CourseDetail, Document, Message, Mode, Model, Progress, Settings, Source, Unit, UnitStatus } from '../../preload'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, SendMode, Settings, Source, Unit, UnitStatus } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
 import { ranked, route } from '../../shared/router'
 import { unitStatuses } from '../../shared/study'
 import { CourseView, NewCourse } from './Course'
 import SettingsView from './Settings'
-import { BookIcon, PencilIcon, PlusIcon, Prose, TrashIcon } from './ui'
+import { BookIcon, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
 import icon from '../../../build/icon.svg'
 
 type Prefs = Required<Settings>
-const sendModes = ['chat', 'normal', 'deep'] as const
-const studyActions = ['deeper', 'exercises', 'review'] as const
+const sendModes = ['auto', 'chat', 'normal', 'deep'] as const
+// Follow-ups on the last answer (ADR 016): plain requests the task engine recognizes, sent in mode auto.
+const studyActions = ['deeper', 'simplify', 'examples', 'exercises', 'chart', 'review'] as const
+/** Subjects where a chart can make the last answer clearer: only then is "Chart" offered. */
+const CHARTABLE = ['math', 'science', 'compare']
+const CHART_BLOCK = /^ {0,3}(?:`{3,}|~{3,}) *chart\s*$/m
 /** Models offered by the chat's model picker besides "Automatic". */
 const PICKER_SIZE = 8
 const themes = ['system', 'light', 'dark'] as const
@@ -55,8 +59,8 @@ export default function App() {
   const evidenceOpener = useRef<HTMLButtonElement | null>(null)
   /** Exchange being generated, shown live until both messages are saved. */
   const [pending, setPending] = useState<{ chatId: number; question: string; answer: string; progress?: Progress } | null>(null)
-  /** Chat answer, or web research (normal / deep) for the next message. */
-  const [mode, setMode] = useState<'chat' | Mode>('chat')
+  /** How the next message is answered: auto (the task engine decides), chat, or web research (normal / deep). */
+  const [mode, setMode] = useState<SendMode>('auto')
   /** Announced to screen readers when a reply completes (not the streaming text, which would be too chatty). */
   const [announcement, setAnnouncement] = useState('')
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -118,8 +122,15 @@ export default function App() {
     if (stick.current) end.current?.scrollIntoView({ block: 'end' })
   }, [messages, pending])
 
+  // Stable while the language stays: the memoized answers (Prose) re-render only when their own content changes.
+  const language = prefs?.language ?? 'it'
+  const t = useCallback((key: Key, vars?: Record<string, string>) => translate(language, key, vars), [language])
+  const answerExercise = useCallback(
+    (messageId: number, block: number, choice: number) => void window.api.answerExercise(messageId, block, choice).catch((e: unknown) => setError(errorText(e))),
+    []
+  )
+
   if (!prefs) return null
-  const t = (key: Key, vars?: Record<string, string>) => translate(prefs.language, key, vars)
   const enabled = models.filter((m) => m.enabled)
   const auto = route(enabled, 'chat', documents.length > 0)
   /** The model the next message goes to: the one picked by hand, else the automatic choice. */
@@ -167,7 +178,7 @@ export default function App() {
     composer.current?.focus()
   }
 
-  /** `preset`: a study action's request, sent in chat mode; the draft is left as it is. */
+  /** `preset`: a study action's request, sent in mode auto (never a new web search); the draft is left as it is. */
   async function send(preset?: string) {
     const text = preset ?? draft.trim()
     if (!text || sending || !ready) return
@@ -182,7 +193,7 @@ export default function App() {
       }
       stick.current = true // sending jumps to the new exchange
       setPending({ chatId: id, question: text, answer: '' })
-      const pair = await window.api.sendMessage(id, text, preset ? 'chat' : mode)
+      const pair = await window.api.sendMessage(id, text, preset ? 'auto' : mode)
       if (pair) {
         setMessages((m) => [...m, ...pair])
         setAnnouncement(t('chat.replyDone'))
@@ -644,7 +655,15 @@ export default function App() {
                       ) : (
                         <article key={m.id} className="message assistant" data-message={m.id}>
                           <h2 className="sr-only">{t('role.assistant')}</h2>
-                          <Prose content={m.content} citations={m.citations} citeLabel={t('cite.open')} />
+                          <Prose
+                            content={m.content}
+                            t={t}
+                            citations={m.citations}
+                            citeLabel={t('cite.open')}
+                            messageId={m.id}
+                            answers={m.answers}
+                            onAnswer={answerExercise}
+                          />
                           {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
                           <ReplyNotes message={m} t={t} />
                           {topic && (
@@ -659,7 +678,7 @@ export default function App() {
                   {!live && messages.at(-1)?.role === 'assistant' && (
                     // Study actions: follow-ups in chat mode that keep the conversation's context.
                     <div className="study" role="group" aria-label={t('study.label')}>
-                      {(messages.at(-1)?.truncated ? (['continue', ...studyActions] as const) : studyActions).map((k) => (
+                      {studyFor(messages.at(-1)!).map((k) => (
                         <button key={k} type="button" disabled={sending || !ready} onClick={() => void send(t(`study.${k}Prompt`))}>
                           {t(`study.${k}`)}
                         </button>
@@ -693,7 +712,7 @@ export default function App() {
                       <article className="message assistant" aria-busy="true">
                         <h2 className="sr-only">{t('role.assistant')}</h2>
                         {live.answer ? (
-                          <Prose content={live.answer.split(ANALYSIS_MARK)[0]} />
+                          <Prose content={live.answer.split(ANALYSIS_MARK)[0]} t={t} live />
                         ) : live.progress ? (
                           <p className="progress" role="status">
                             {t(`research.${live.progress.stage}`, { done: String(live.progress.done + 1), total: String(live.progress.total) })}
@@ -827,7 +846,7 @@ export default function App() {
                 {ready && looksSmall(ready.name) ? (
                   <p className="hint warning">{t('reply.smallNext', { model: ready.name })}</p>
                 ) : ready ? (
-                  <p className="hint">{t(mode !== 'chat' ? `mode.${mode}Hint` : documents.length ? 'docs.hint' : 'composer.hint')}</p>
+                  <p className="hint">{t(mode === 'normal' || mode === 'deep' ? `mode.${mode}Hint` : documents.length ? 'docs.hint' : 'composer.hint')}</p>
                 ) : (
                   <button type="button" className="no-model" onClick={() => setSettingsOpen(true)}>
                     {t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel')}
@@ -842,11 +861,30 @@ export default function App() {
   )
 }
 
-/** Who wrote an answer, and the warnings that change how far to trust it: a fallback model, a small model, a cut-off. */
-function ReplyNotes({ message: m, t }: { message: Message; t: (key: Key, vars?: Record<string, string>) => string }) {
+/** The study actions under an answer: "Continue" when it was cut off, "Chart" only where a chart can help and there is none yet. */
+function studyFor(m: Message) {
+  const chart = m.task?.intents.some((i) => CHARTABLE.includes(i)) && !CHART_BLOCK.test(m.content)
+  return [m.truncated ? ('continue' as const) : ('next' as const), ...studyActions.filter((k) => k !== 'chart' || chart)]
+}
+
+/** What the task engine chose for an answer, in a few words: only when it chose (mode auto) something beyond a plain reply. */
+function taskSummary(task: Message['task'], t: T): string {
+  if (!task?.auto) return ''
+  const parts = [
+    task.web !== 'none' && t(`task.web.${task.web}`),
+    ...task.intents.filter((i) => i !== 'research').map((i) => t(`task.intent.${i}`)),
+    task.depth !== 'standard' && t(`task.depth.${task.depth}`)
+  ].filter((p): p is string => Boolean(p))
+  return parts.length ? t('task.summary', { what: parts.join(', ') }) : ''
+}
+
+/** Who wrote an answer, and the warnings that change how far to trust it: a fallback model, no web search, a small model, a cut-off. */
+function ReplyNotes({ message: m, t }: { message: Message; t: T }) {
   if (!m.model && !m.truncated) return null // answers saved before 0.5
   const model = m.model ?? ''
+  const summary = taskSummary(m.task, t)
   const warnings = [
+    m.task?.fallback && t(`task.${m.task.fallback}`),
     m.fallback_from && t('reply.fallback', { from: m.fallback_from, model }),
     model.split(', ').some(looksSmall) && t('reply.small', { model: model.split(', ').filter(looksSmall).join(', ') }),
     m.truncated && t('reply.truncated')
@@ -854,6 +892,7 @@ function ReplyNotes({ message: m, t }: { message: Message; t: (key: Key, vars?: 
   return (
     <div className="reply-notes">
       {model && <p>{t('reply.model', { model })}</p>}
+      {summary && <p>{summary}</p>}
       {warnings.map((w) => (
         <p key={w} className="warning">
           {w}

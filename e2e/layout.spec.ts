@@ -38,7 +38,8 @@ function problems() {
   const shown = (e: Element) => {
     const s = getComputedStyle(e)
     const r = e.getBoundingClientRect()
-    return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0 && !e.closest('.sr-only, svg, option')
+    // Visually hidden text (.sr-only, or the same rule applied by a container query) is meant to be cut.
+    return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0 && s.clipPath !== 'inset(50%)' && !e.closest('.sr-only, svg, option')
   }
   const inFlow = (e: Element) => !/absolute|fixed/.test(getComputedStyle(e).position)
   const scrolls = (overflow: string) => /auto|scroll/.test(overflow)

@@ -4,6 +4,7 @@ import { indexText, type Excerpt, type Part } from './docs'
 import type { Discovered, Kind } from './providers'
 import type { Source } from './research'
 import type { SearchKind } from './search'
+import { toTask, type Task } from './task'
 import type { Unit, UnitStatus } from '../shared/study'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 
@@ -14,11 +15,23 @@ export type Role = 'user' | 'assistant'
 export type Citation = Excerpt & { n: number }
 /**
  * How an answer was made, shown under it: `model` = the model(s) that wrote it; `fallback_from` = Automatic's first choice
- * when it failed and another model answered; `truncated` = cut off at the token limit. Null/false on user messages.
+ * when it failed and another model answered; `truncated` = cut off at the token limit; `task` = what the task engine chose
+ * for it (task.ts; null before 0.6). Null/false on user messages.
  */
-export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean }
+export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean; task: Task | null }
+/** The student's answer to the exercise block number `block` of an answer: the option picked, or -1 = solution shown. */
+export type ExerciseAnswer = { block: number; choice: number }
 /** `sources`: the web pages a research report was written from, [n] = sources[n - 1]; empty for chat answers. */
-export type Message = Reply & { id: number; chat_id: number; role: Role; content: string; created_at: number; citations: Citation[]; sources: Source[] }
+export type Message = Reply & {
+  id: number
+  chat_id: number
+  role: Role
+  content: string
+  created_at: number
+  citations: Citation[]
+  sources: Source[]
+  answers: ExerciseAnswer[]
+}
 /** The configured web search engine: whether a key exists, never the key. */
 export type SearchEngine = { kind: SearchKind; base_url: string; has_key: boolean }
 /** An uploaded file of one chat; its text lives in `chunks`. `pages` only for PDFs. */
@@ -186,7 +199,15 @@ export const migrations = [
      created_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
    );
-   CREATE INDEX notes_by_course ON notes(course_id, id);`
+   CREATE INDEX notes_by_course ON notes(course_id, id);`,
+  // 10: the task behind each answer (JSON, task.ts) and the student's answers to its exercises (ADR 016).
+  `ALTER TABLE messages ADD COLUMN task TEXT;
+   CREATE TABLE exercise_answers (
+     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+     block INTEGER NOT NULL,
+     choice INTEGER NOT NULL,
+     PRIMARY KEY (message_id, block)
+   );`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -290,15 +311,30 @@ export function listMessages(db: DatabaseSync, chatId: number): Message[] {
   const sources = db
     .prepare('SELECT s.* FROM sources s JOIN messages m ON m.id = s.message_id WHERE m.chat_id = ? ORDER BY s.message_id, s.n')
     .all(chatId) as (Source & { message_id: number })[]
+  const answers = db
+    .prepare('SELECT a.* FROM exercise_answers a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? ORDER BY a.message_id, a.block')
+    .all(chatId) as (ExerciseAnswer & { message_id: number })[]
   return messages.map((m) => ({
     ...m,
     truncated: Boolean(m.truncated),
+    task: parseTask(m.task),
     citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })),
-    sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text }))
+    sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text })),
+    answers: answers.filter((a) => a.message_id === m.id).map(({ block, choice }) => ({ block, choice }))
   }))
 }
 
-type Row = Omit<Message, 'citations' | 'sources' | 'truncated'> & { truncated: number }
+type Row = Omit<Message, 'citations' | 'sources' | 'truncated' | 'task' | 'answers'> & { truncated: number; task: string | null }
+
+/** The saved task of an answer; one that does not parse or validate reads as none. */
+function parseTask(json: string | null): Task | null {
+  if (!json) return null
+  try {
+    return toTask(JSON.parse(json))
+  } catch {
+    return null
+  }
+}
 
 /** Throws if the chat does not exist (foreign key). Bumps the chat to the top of the list. */
 export function addMessage(
@@ -313,15 +349,26 @@ export function addMessage(
   const now = Date.now()
   return transaction(db, () => {
     const message = db
-      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
-      .get(chatId, role, content, now, reply.model ?? null, reply.fallback_from ?? null, Number(reply.truncated ?? false)) as Row
+      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated, task) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
+      .get(chatId, role, content, now, reply.model ?? null, reply.fallback_from ?? null, Number(reply.truncated ?? false), reply.task ? JSON.stringify(reply.task) : null) as Row
     const insert = db.prepare('INSERT INTO citations (message_id, n, document, page, text) VALUES (?, ?, ?, ?, ?)')
     for (const c of citations) insert.run(message.id, c.n, c.document, c.page, c.text)
     const source = db.prepare('INSERT INTO sources (message_id, n, url, title, text) VALUES (?, ?, ?, ?, ?)')
     for (const s of sources) source.run(message.id, s.n, s.url, s.title, s.text)
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    return { ...message, truncated: Boolean(message.truncated), citations, sources }
+    return { ...message, truncated: Boolean(message.truncated), task: parseTask(message.task), citations, sources, answers: [] }
   })
+}
+
+/** Records the student's answer to one exercise of an answer (the last one counts). False if no such answer exists. */
+export function setExerciseAnswer(db: DatabaseSync, messageId: number, block: number, choice: number): boolean {
+  const { changes } = db
+    .prepare(
+      `INSERT INTO exercise_answers (message_id, block, choice) SELECT id, ?, ? FROM messages WHERE id = ? AND role = 'assistant'
+       ON CONFLICT (message_id, block) DO UPDATE SET choice = excluded.choice`
+    )
+    .run(block, choice, messageId)
+  return Number(changes) > 0
 }
 
 const DOCUMENT_COLUMNS = 'd.*, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks'

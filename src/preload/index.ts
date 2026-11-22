@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { Mode, Progress, Source } from '../main/research'
 import type { ModelMeta, ProviderInput, SearchInput, Settings } from '../main/security'
-import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Note, Provider, SearchEngine } from '../main/store'
+import type { Chat, Citation, Course, CourseDetail, Document, ExerciseAnswer, Message, Model, Note, Provider, SearchEngine } from '../main/store'
+import type { SendMode, Task } from '../main/task'
 import type { Unit, UnitStatus } from '../shared/study'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
@@ -17,9 +18,12 @@ const api = {
   /**
    * 'chat': streams the reply through onDelta; resolves to the saved pair, or null if stopped before any text.
    * 'normal' / 'deep': web research, progress through onProgress; resolves to the question and its report, or null if stopped.
+   * 'auto': the task engine picks one of those for the request (its choice is the answer's `task`).
    */
-  sendMessage: (chatId: number, content: string, mode: 'chat' | Mode): Promise<[Message, Message] | null> =>
+  sendMessage: (chatId: number, content: string, mode: SendMode): Promise<[Message, Message] | null> =>
     ipcRenderer.invoke('messages:send', chatId, content, mode),
+  /** Saves the student's answer to exercise number `block` of an answer: the option picked, or -1 = solution shown. */
+  answerExercise: (messageId: number, block: number, choice: number): Promise<void> => ipcRenderer.invoke('messages:answer', messageId, block, choice),
   cancelMessage: (chatId: number): Promise<void> => ipcRenderer.invoke('messages:cancel', chatId),
   /** Subscribes to reply deltas; returns the unsubscribe function. */
   onDelta: (listener: (chatId: number, text: string) => void): (() => void) => {
@@ -91,6 +95,7 @@ export type {
   Course,
   CourseDetail,
   Document,
+  ExerciseAnswer,
   Message,
   Mode,
   Model,
@@ -101,8 +106,10 @@ export type {
   ProviderInput,
   SearchEngine,
   SearchInput,
+  SendMode,
   Settings,
   Source,
+  Task,
   Unit,
   UnitStatus
 }

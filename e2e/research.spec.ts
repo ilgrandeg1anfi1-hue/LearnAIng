@@ -181,3 +181,45 @@ test('web research: progress, report with checked citations, sources saved with 
   await expect(win.locator('.message.assistant details.sources summary').first()).toHaveText(translate('it', 'research.sources', { count: '2' }))
   await app.close()
 })
+
+test('Automatica: a news question searches the web by itself; a failed search still gets an answer, flagged', async () => {
+  const { app, win } = await launch(test.info().outputPath('dati'))
+  await addMockProvider(win, mock.url)
+  const setEngine = async (url: string) => {
+    await win.getByRole('button', { name: it['settings.open'], exact: true }).click()
+    const form = win.getByRole('form', { name: it['search.title'] })
+    await form.getByLabel(it['search.engine']).selectOption({ label: 'SearXNG' })
+    await form.getByLabel(it['provider.endpoint']).fill(url)
+    await form.getByRole('button', { name: it['search.save'] }).click()
+    await expect(form.getByRole('status')).toContainText(url)
+    await win.getByRole('button', { name: it['settings.back'] }).click()
+  }
+  await setEngine(base)
+  await expect(win.getByRole('radio', { name: it['mode.auto'] })).toBeChecked()
+  const researchCalls = () => mock.requests.filter((r) => r.research).length
+
+  const before = researchCalls()
+  await send(win, 'Quali sono le ultime notizie sulle api?')
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  expect(researchCalls() - before).toBe(1) // fast research, as if "Ricerca" had been picked
+  const report = win.locator('.message.assistant').last()
+  await expect(report.locator('details.sources')).toBeVisible()
+  await expect(report.locator('.reply-notes')).toContainText(translate('it', 'task.summary', { what: it['task.web.normal'] }))
+
+  // A question that needs no web: answered in chat, no search.
+  await send(win, 'Calcola 2 + 2')
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  expect(researchCalls() - before).toBe(1)
+  await expect(win.locator('.message.assistant').last().locator('.prose strong').first()).toHaveText('echo')
+
+  // The engine fails (404): the answer comes from the model alone, with a warning; no error.
+  await setEngine(`${base}/giu`)
+  await send(win, 'Quali sono le ultime notizie sui bombi?')
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(win.getByRole('alert')).toHaveCount(0)
+  const fallback = win.locator('.message.assistant').last()
+  await expect(fallback.locator('.reply-notes .warning')).toHaveText(it['task.searchFailed'])
+  await expect(fallback.locator('details.sources')).toHaveCount(0)
+  expect(mock.requests.filter((r) => r.system !== undefined).at(-1)?.system).toContain('No web search was possible')
+  await app.close()
+})

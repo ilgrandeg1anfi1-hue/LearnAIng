@@ -16,6 +16,8 @@ const RICH = [
   '```python\nprint(1)\n```',
   '- uno\n- due',
   '<details open><summary>Analisi</summary>\n\nContenuto\n\n</details>',
+  '```chart\n{"type":"line","title":"Crescita","x":"anno","y":"valore","series":[{"label":"A","points":[[2000,1],[2010,3]]},{"label":"B","points":[[2000,2],[2010,1]]}]}\n```',
+  '```exercise\nQuanto fa $1+1$?\n- [ ] 1\n- [x] 2\n? Conta.\n> $1+1=2$\n```',
   'TRUNCATE'
 ].join('\n\n')
 
@@ -85,9 +87,14 @@ for (const theme of ['light', 'dark'] as const) {
     await box.fill(RICH.replace('TRUNCATE', 'domanda'))
     await box.press('Enter')
     await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+    // A chart with a legend and its data, an exercise answered wrong (marks, verdict, solution).
+    await win.locator('.message.assistant .chart-data summary').click()
+    await win.locator('.message.assistant .exercise').getByRole('radio').first().check()
+    await win.locator('.message.assistant .exercise').getByRole('button', { name: it['exercise.check'] }).click()
     await box.fill('TRUNCATE')
     await box.press('Enter')
-    await expect(win.locator('.reply-notes .warning')).toBeVisible()
+    // The link in the rich answer made it ask for the web (no engine here): that answer has a warning too.
+    await expect(win.locator('.reply-notes .warning').filter({ hasText: it['reply.truncated'] })).toBeVisible()
     await box.fill('FAIL')
     await box.press('Enter')
     await expect(win.getByRole('alert')).toBeVisible()

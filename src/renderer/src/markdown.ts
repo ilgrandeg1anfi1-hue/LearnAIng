@@ -18,10 +18,12 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
  * Markdown from untrusted sources (model output, pages, user) → sanitized HTML.
  * `cited`: numbers that have a saved citation, with the name of their source; their "[n]" become buttons with `data-cite`
  * (outside code and links), named by `label` with its "{n}" filled in. The source name goes in `data-source`, shown by CSS on hover.
+ * `inline`: one line of text, no paragraph around it (the options of an exercise).
  */
-export function renderMarkdown(text: string, cited: { n: number; source: string }[] = [], label = '{n}'): string {
+export function renderMarkdown(text: string, cited: { n: number; source: string }[] = [], label = '{n}', inline = false): string {
+  const parsed = inline ? marked.parseInline(stripThinking(text), { async: false }) : marked.parse(stripThinking(text), { async: false })
   // No forms or ids/names/classes from the content: they could mimic the app's own controls (UI redress).
-  const html = DOMPurify.sanitize(marked.parse(stripThinking(text), { async: false }), {
+  const html = DOMPurify.sanitize(parsed, {
     FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'button'],
     // The app's own data attributes too: a fake data-message could point a citation at another message's evidence.
     FORBID_ATTR: ['id', 'name', 'class', 'data-message', 'data-cite', 'data-source'],

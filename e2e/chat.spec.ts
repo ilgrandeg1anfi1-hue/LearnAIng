@@ -159,6 +159,8 @@ test('formulas render as MathML, reasoning stays hidden, a cut-off answer is fla
   const { app, win } = await launch(test.info().outputPath('data'))
   await addMockProvider(win, mock.url)
   const box = win.getByRole('textbox', { name: it['composer.label'] })
+  // Chat by hand: in Automatica "prezzo" would ask for the web, and its warning is not what this test is about.
+  await win.getByRole('radio', { name: it['mode.chat'], exact: true }).check()
   // The mock echoes the message: the reply carries the formulas and, first, a <think> block.
   await box.fill(String.raw`THINK energia $E = h\nu$, \(x^2\) e $\ce{H2O}$, prezzo $5 e $10` + '\n\n' + String.raw`$$\frac{1}{2}mv^2$$`)
   await box.press('Enter')
