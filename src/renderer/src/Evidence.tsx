@@ -12,9 +12,10 @@ type Quote = Evidence['claims'][number]['quotes'][number]
 export function EvidenceSummary({ message: m, t, onOpen }: { message: Message; t: T; onOpen: (button: HTMLButtonElement) => void }) {
   const e = m.evidence
   if (!e) return null
-  if (!e.claims.length) return <p className="evidence-summary warning">{t('verify.none')}</p>
+  if (!e.claims.length && !e.conflicts.length) return <p className="evidence-summary warning">{t('verify.none')}</p>
   const verified = e.claims.filter((c) => c.verified).length
-  const parts = [t('verify.summary', { verified: String(verified), total: String(e.claims.length) })]
+  // Contradictions alone still open the panel, which lists them.
+  const parts = e.claims.length ? [t('verify.summary', { verified: String(verified), total: String(e.claims.length) })] : []
   if (e.conflicts.length) parts.push(t('verify.conflictCount', { count: String(e.conflicts.length) }))
   return (
     <p className={`evidence-summary${verified < e.claims.length || e.conflicts.length ? ' warning' : ''}`}>

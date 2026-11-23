@@ -1,6 +1,6 @@
 // Conoscenza Ultra (ADR 018): limits, what a run has spent, and the estimate shown before it starts. Shared: the
 // renderer shows the estimate and the budgets, main enforces them (src/main/ultra.ts) with the same numbers.
-import { ranked, type Phase, type Routable } from './router'
+import { ranked, type Routable } from './router'
 
 /** `cost` in USD, `minutes` of running time (a resumed run continues the same clock). */
 export type UltraLimits = { iterations: number; sources: number; tokens: number; cost: number; minutes: number }
@@ -65,14 +65,15 @@ export function isUltraLimits(v: unknown): v is UltraLimits {
 }
 
 /**
- * The price the meter charges: the dearest of the models the run may reach (the pinned one, else the router's first
- * candidates of each phase, as the asker in index.ts tries them). Local models are free.
+ * The price the meter charges: the dearest of the models the run may reach (the pinned one, else every candidate
+ * of the router, which the asker in index.ts may fall back to). Local models are free.
  */
-export function priceOf<T extends Routable & { id: number }>(models: T[], pinnedId: number | null, attempts: number): Price | null {
+export function priceOf<T extends Routable & { id: number }>(models: T[], pinnedId: number | null): Price | null {
   const enabled = models.filter((m) => m.enabled)
   const pinned = enabled.find((m) => m.id === pinnedId)
-  const phases: Phase[] = ['plan', 'extract', 'synthesize']
-  const candidates = pinned ? [pinned] : phases.flatMap((p) => (ranked(enabled, p).length ? ranked(enabled, p) : ranked(enabled, 'chat')).slice(0, attempts))
+  // Every model Automatic may reach, not just the first few: models that fail during a run are skipped, and the
+  // ones after them may cost more (ranked 'chat' has no rule, so it holds every phase's candidates).
+  const candidates = pinned ? [pinned] : ranked(enabled, 'chat')
   let price: Price = { in: 0, out: 0 }
   for (const m of candidates) {
     if (m.local) continue

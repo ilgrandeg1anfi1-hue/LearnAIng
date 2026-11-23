@@ -161,3 +161,46 @@ describe('chart geometry', () => {
     expect([0.5, 1.5].map(tickFormat([0.5, 1.5], 0.5, 'it'))).toEqual(['0,5', '1,5'])
   })
 })
+
+describe('QA 2026-11-23 regressions', () => {
+  it('ticks end at magnitudes where adding the step does not change the value', () => {
+    for (const [min, max] of [[1e16, 1e16 + 4], [1e17, 1e17 + 16], [-1e17 - 16, -1e17]]) {
+      const { values } = ticks(min, max)
+      expect(values.length).toBeGreaterThan(0)
+      expect(values.length).toBeLessThanOrEqual(24)
+    }
+    expect(ticks(0, 10).values).toEqual([0, 2, 4, 6, 8, 10])
+  })
+
+  it('a flat line at a large value still gets a y range with a span', () => {
+    const [lo, hi] = yRange([1e16, 1e16, 1e16])
+    expect(hi - lo).toBeGreaterThan(0)
+    expect(yRange([5, 5])).toEqual([4, 6])
+  })
+
+  it('an expression longer than the limit is refused, not cut and drawn as another function', () => {
+    const long = '1' + '+100'.repeat(50) // 201 characters
+    expect(toChart(JSON.stringify({ type: 'function', functions: [{ expr: long }] }))).toBeUndefined()
+    expect(toChart(JSON.stringify({ type: 'function', functions: [{ expr: long.slice(0, 197) }] }))).toBeDefined()
+  })
+
+  it('malformed numbers are refused', () => {
+    expect(compile('1.2.3', ['x'])).toBeUndefined()
+    expect(compile('1.5 * x', ['x'])?.({ x: 2 })).toBe(3)
+    expect(compile('.5 + 1e-3', ['x'])?.({ x: 0 })).toBeCloseTo(0.501)
+  })
+
+  it('a quote line in the question of a multiple-choice exercise stays in the question', () => {
+    const e = toExercise('Leggi il brano:\n> Ogni cosa a suo tempo\nQuale tema è centrale?\n- [ ] Il tempo\n- [x] La pazienza\n> Perché il brano invita ad aspettare.')!
+    expect(e.choices.map((c) => c.text)).toEqual(['Il tempo', 'La pazienza'])
+    expect(e.question).toContain('Ogni cosa a suo tempo')
+    expect(e.solution).toBe('Perché il brano invita ad aspettare.')
+  })
+
+  it('blocks with CRLF line ends are recognised, and a huge code block does not overflow', () => {
+    const crlf = '```exercise\r\nQuanto fa 2+2?\r\n- [ ] 3\r\n- [x] 4\r\n```\r\nFine'
+    expect(segments(crlf).map((s) => s.kind)).toEqual(['exercise', 'markdown'])
+    const huge = `\`\`\`text\n${'riga\n'.repeat(200_000)}\`\`\``
+    expect(segments(huge)).toHaveLength(1)
+  })
+})

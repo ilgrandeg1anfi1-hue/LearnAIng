@@ -54,3 +54,11 @@ describe('math in Markdown', () => {
     expect(Date.now() - start).toBeLessThan(2000)
   })
 })
+
+describe('math: delimiters across a blank line (QA 2026-11-23)', () => {
+  it('a display block never spans a blank line: the paragraph inside stays text', () => {
+    expect(html('$$\nx\n\nParagrafo normale\n$$\n\nfine')).toMatch(/<p>Paragrafo normale/)
+    expect(html('\\[\nx\n\nParagrafo normale\n\\]\n\nfine')).toMatch(/<p>Paragrafo normale/)
+  })
+})
+

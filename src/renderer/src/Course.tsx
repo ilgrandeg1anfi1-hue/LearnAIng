@@ -78,6 +78,14 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
   const [note, setNote] = useState<NoteDraft | null>(null)
   const [confirmingNote, setConfirmingNote] = useState<number | null>(null)
   const ignoreBlur = useRef(false)
+  // The button that opened an inline form or confirmation (data-opener) gets focus back when it closes, as in App.tsx.
+  const opener = useRef<string | null>(null)
+  useEffect(() => {
+    if (confirming !== null || adding || note || confirmingNote !== null || !opener.current) return
+    const key = opener.current
+    opener.current = null
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-opener="${key}"]`)?.focus())
+  }, [confirming, adding, note, confirmingNote])
 
   async function load() {
     try {
@@ -167,7 +175,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
         >
           <PencilIcon />
         </button>
-        <button className="icon" aria-label={`${t('course.delete')}: ${u.title}`} title={t('course.delete')} onClick={() => setConfirming(u.id)}>
+        <button className="icon" aria-label={`${t('course.delete')}: ${u.title}`} title={t('course.delete')} data-opener={`unit-${u.id}`} onClick={() => setConfirming(u.id)}>
           <TrashIcon />
         </button>
       </span>
@@ -228,7 +236,11 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
   )
 
   return (
-    <section className="course-page" aria-label={course.title}>
+    <section
+      className="course-page"
+      aria-label={course.title}
+      onClickCapture={(e) => (opener.current = (e.target as Element).closest('[data-opener]')?.getAttribute('data-opener') ?? opener.current)}
+    >
       <div className="column">
         <header className="course-head">
           <h1>{course.title}</h1>
@@ -267,7 +279,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
                 </button>
               </div>
             ) : (
-              <button className="quiet" onClick={() => setConfirming('course')}>
+              <button className="quiet" data-opener="course" onClick={() => setConfirming('course')}>
                 {t('course.deleteCourse')}
               </button>
             )}
@@ -319,7 +331,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
                   {adding?.parent === c.id ? (
                     addForm(c.id, t('course.newTopicLabel', { chapter: c.title }))
                   ) : (
-                    <button className="quiet" onClick={() => setAdding({ parent: c.id, title: '' })}>
+                    <button className="quiet" data-opener={`add-${c.id}`} onClick={() => setAdding({ parent: c.id, title: '' })}>
                       <PlusIcon />
                       {t('course.addTopic')}
                     </button>
@@ -332,7 +344,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
             {adding && adding.parent === null ? (
               addForm(null, t('course.newChapterLabel'))
             ) : (
-              <button className="quiet" onClick={() => setAdding({ parent: null, title: '' })}>
+              <button className="quiet" data-opener="add" onClick={() => setAdding({ parent: null, title: '' })}>
                 <PlusIcon />
                 {t('course.addChapter')}
               </button>
@@ -344,7 +356,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
         {note?.id === null ? (
           noteForm
         ) : (
-          <button className="quiet" onClick={() => setNote({ id: null, title: '', content: '', unitId: null })}>
+          <button className="quiet" data-opener="note" onClick={() => setNote({ id: null, title: '', content: '', unitId: null })}>
             <PlusIcon />
             {t('course.newNote')}
           </button>
@@ -379,7 +391,7 @@ export function CourseView({ courseId, t, onOpenTopic, onDeleted, onChanged, onE
                         >
                           <PencilIcon />
                         </button>
-                        <button className="icon" aria-label={`${t('course.delete')}: ${n.title}`} title={t('course.delete')} onClick={() => setConfirmingNote(n.id)}>
+                        <button className="icon" aria-label={`${t('course.delete')}: ${n.title}`} title={t('course.delete')} data-opener={`note-delete-${n.id}`} onClick={() => setConfirmingNote(n.id)}>
                           <TrashIcon />
                         </button>
                       </span>

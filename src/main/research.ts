@@ -111,10 +111,17 @@ export function parseJson(text: string): unknown {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
   if (start < 0 || end < start) return undefined
+  const json = text.slice(start, end + 1)
   try {
-    return JSON.parse(text.slice(start, end + 1))
+    return JSON.parse(json)
   } catch {
-    return undefined
+    // A LaTeX "\alpha" or "\sqrt" the model forgot to double is an invalid escape: double every backslash that does not
+    // start a valid one, and try once more.
+    try {
+      return JSON.parse(json.replace(/\\(u[0-9a-fA-F]{4}|[\s\S])/g, (m, c: string) => (c.length === 5 || '"\\/bfnrt'.includes(c) ? m : `\\${m}`)))
+    } catch {
+      return undefined
+    }
   }
 }
 
@@ -259,13 +266,17 @@ export function passages(text: string, question: string, max = PASSAGE_CHARS): s
 export const onTopic = (text: string, question: string) => {
   const lower = text.toLowerCase()
   const wanted = roots(question, 3) // three letters count here: "api", "dna"
-  return !wanted.length || wanted.some((r) => lower.includes(r))
+  // At the start of a word: a stem is a word's prefix, and "api" inside "capitale" is not about APIs.
+  // Stems are letters and digits only (roots()), so they go into the pattern as they are.
+  return !wanted.length || wanted.some((r) => new RegExp(`(?<![\\p{L}\\p{N}])${r}`, 'u').test(lower))
 }
 
-/** Same page for dedup: no fragment, no trailing slash. */
+/** Same page for dedup: no fragment, no trailing slash, no "www.", no tracking parameters. */
 const key = (url: string) => {
   const u = new URL(url)
   u.hash = ''
+  u.hostname = u.hostname.replace(/^www\./, '')
+  for (const p of [...u.searchParams.keys()]) if (/^(utm_|fbclid$|gclid$|mc_eid$)/.test(p)) u.searchParams.delete(p)
   return u.href.replace(/\/$/, '')
 }
 // With the port: in the tests each fake site is a port of 127.0.0.1.

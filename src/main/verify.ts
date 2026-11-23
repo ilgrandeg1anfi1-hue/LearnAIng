@@ -18,9 +18,14 @@ export type Evidence = { claims: ClaimCheck[]; conflicts: Conflict[] }
 export const CLAIMS_MAX = 40
 export const CONFLICTS_MAX = 10
 const QUOTES_MAX = 4
+const CHECK_MAX = 16 // quotes checked per claim; a claim citing more reads as unverified
 const TEXT_MAX = 500
 const QUOTE_MAX = 600
 const MIN_QUOTE = 12 // normalized characters: shorter quotes ("the api") would match almost any page
+// With ellipses, each part must be a phrase and close to the previous one: scattered words joined by "..." are a
+// paraphrase, not a copied passage, and a passage spanning the whole page is not one either.
+const MIN_PART = 6
+const GAP_MAX = 300
 const CONTEXT = 300 // page characters kept on each side of a found passage
 
 // Typography that differs between a page and a model's copy of it.
@@ -78,13 +83,13 @@ function quoteParts(quote: string): string[] {
  */
 export function locate(quote: string, page: Normalized): { before: string; match: string; after: string } | undefined {
   const parts = quoteParts(quote)
-  if (parts.join('').length < MIN_QUOTE) return undefined
+  if (parts.join('').length < MIN_QUOTE || (parts.length > 1 && parts.some((p) => p.length < MIN_PART))) return undefined
   let from = 0
   let first = -1
   let last = -1
   for (const p of parts) {
     const i = page.text.indexOf(p, from)
-    if (i < 0) return undefined
+    if (i < 0 || (first >= 0 && i - from > GAP_MAX)) return undefined
     if (first < 0) first = i
     last = i + p.length - 1
     from = i + p.length
@@ -116,13 +121,21 @@ export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
     const hit = page === undefined ? undefined : locate(text, normalized.get(n)!)
     return { n, quote: text, found: hit !== undefined, before: hit?.before ?? '', match: hit?.match ?? '', after: hit?.after ?? '' }
   }
-  const quotes = (list: unknown) => (Array.isArray(list) ? list.map(quote).filter((q): q is Quote => q !== undefined).slice(0, QUOTES_MAX) : [])
+  /** The quotes shown (at most QUOTES_MAX) and whether every quote given was found: a malformed or extra one counts too. */
+  const quotes = (list: unknown) => {
+    const all = Array.isArray(list) ? list.slice(0, CHECK_MAX).map(quote) : []
+    const ok = all.length > 0 && (list as unknown[]).length <= CHECK_MAX && all.every((q) => q?.found)
+    const kept = all.filter((q): q is Quote => q !== undefined)
+    // Past the cap, the quotes not found are the ones worth showing: they explain why the claim is unverified.
+    const shown = kept.length > QUOTES_MAX ? [...kept.filter((q) => !q.found), ...kept.filter((q) => q.found)] : kept
+    return { shown: shown.slice(0, QUOTES_MAX), ok }
+  }
   const claims = v.claims
     .filter(isRecord)
     .map((c): ClaimCheck => {
       const cites = quotes(c.cites)
       const kind = claimKinds.includes(c.kind as ClaimKind) ? (c.kind as ClaimKind) : 'uncertain'
-      return { text: str(c.text, TEXT_MAX), kind, verified: cites.length > 0 && cites.every((q) => q.found), quotes: cites }
+      return { text: str(c.text, TEXT_MAX), kind, verified: cites.ok, quotes: cites.shown }
     })
     .filter((c) => c.text)
     .slice(0, CLAIMS_MAX)
@@ -130,7 +143,7 @@ export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
     .filter(isRecord)
     .map((c): Conflict => {
       const sides = quotes(c.sides)
-      return { note: str(c.note, TEXT_MAX), verified: sides.every((q) => q.found) && new Set(sides.map((q) => q.n)).size >= 2, quotes: sides }
+      return { note: str(c.note, TEXT_MAX), verified: sides.ok && new Set(sides.shown.map((q) => q.n)).size >= 2, quotes: sides.shown }
     })
     .filter((c) => c.note && c.quotes.length >= 2)
     .slice(0, CONFLICTS_MAX)

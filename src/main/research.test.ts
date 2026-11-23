@@ -9,6 +9,7 @@ import {
   onTopic,
   parseJson,
   passages,
+  Reader,
   research,
   ResearchError,
   splitReport,
@@ -614,5 +615,29 @@ describe('verification of the answer (ADR 017)', () => {
       }
     })
     await expect(research('api impollinazione', 'normal', stopped.deps)).rejects.toThrow()
+  })
+})
+
+describe('QA 2026-11-23 regressions', () => {
+  it('onTopic: a stem matches at the start of a word, not inside another one', () => {
+    expect(onTopic('Il capitale sociale della società.', "Cos'è un'API REST?")).toBe(false)
+    expect(onTopic("Un'API REST espone risorse.", "Cos'è un'API REST?")).toBe(true)
+    expect(onTopic('Le api impollinano.', 'api')).toBe(true)
+  })
+
+  it('parseJson: LaTeX backslashes the model did not double are kept, valid escapes untouched', () => {
+    const reply = String.raw`{"text": "Sia $\alpha$ l'angolo, $\sqrt{2}$ e $\sum_i$; riga\nnuova \"citata\" è \\beta"}`
+    expect(parseJson(reply)).toEqual({ text: String.raw`Sia $\alpha$ l'angolo, $\sqrt{2}$ e $\sum_i$; riga` + '\nnuova "citata" è \\beta' })
+    expect(parseJson('{"a": 1}')).toEqual({ a: 1 })
+    expect(parseJson('{"a": x}')).toBeUndefined()
+  })
+
+  it('the Reader takes a page once, also with www. or tracking parameters', () => {
+    const reader = new Reader({ search: async () => [], read: async () => ({ url: '', title: '', text: '' }), signal: new AbortController().signal }, 10)
+    const taken = reader.take(
+      ['https://news.test/a?utm_source=x&id=2', 'https://news.test/a?id=2', 'https://www.news.test/a?id=2&fbclid=z', 'https://news.test/a?id=3'].map((url) => ({ url, title: '' })),
+      10
+    )
+    expect(taken.map((p) => p.url)).toEqual(['https://news.test/a?utm_source=x&id=2', 'https://news.test/a?id=3'])
   })
 })

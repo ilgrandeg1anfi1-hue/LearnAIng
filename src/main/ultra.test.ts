@@ -51,6 +51,8 @@ type Options = {
   long?: boolean
   /** The first model of each report fails halfway and the next one answers. */
   retry?: boolean
+  /** Characters of filler in every report: a long report leaves little budget for the next iteration. */
+  reportPad?: number
   /** Milliseconds between two chunks of a reply. */
   delay?: number
   /** Called at the start of every model call, before anything is sent. */
@@ -83,7 +85,7 @@ function fake(o: Options = {}) {
     if (kind === 'extract') return JSON.stringify({ relevant: true, facts: [/<page[^>]*>\n([^\n]*)/.exec(user)?.[1] ?? ''] })
     if (kind === 'report') {
       const n = (user.match(/<source n=/g) ?? []).length
-      return `## Risposta\n\nLe api impollinano il 75% delle colture [1]. Fonti usate: ${n} [${n}].\n\n<!-- analysis -->\n\nAnalisi.`
+      return `## Risposta\n\nLe api impollinano il 75% delle colture [1]. Fonti usate: ${n} [${n}].${' Filler.'.repeat((o.reportPad ?? 0) / 8)}\n\n<!-- analysis -->\n\nAnalisi.`
     }
     if (kind === 'verify') {
       const line = /<source n="1"[^>]*>\n([^\n]*)/.exec(user)?.[1] ?? ''
@@ -348,10 +350,10 @@ describe('ultra: meter and estimate', () => {
 
   it('price: the dearest candidate; unknown if one has no price; local models free', () => {
     const model = (id: number, cost_in: number | null, cost_out: number | null, local = false) => ({ id, name: `m${id}`, enabled: true, local, context: null, cost_in, cost_out, json: true, checked_at: 1, check_error: null })
-    expect(priceOf([model(1, 1, 2), model(2, 3, 1)], null, 3)).toEqual({ in: 3, out: 2 })
-    expect(priceOf([model(1, 1, 2), model(2, null, null)], null, 3)).toBeNull()
-    expect(priceOf([model(1, 1, 2), model(2, null, null)], 1, 3)).toEqual({ in: 1, out: 2 })
-    expect(priceOf([model(1, null, null, true)], null, 3)).toEqual({ in: 0, out: 0 })
+    expect(priceOf([model(1, 1, 2), model(2, 3, 1)], null)).toEqual({ in: 3, out: 2 })
+    expect(priceOf([model(1, 1, 2), model(2, null, null)], null)).toBeNull()
+    expect(priceOf([model(1, 1, 2), model(2, null, null)], 1)).toEqual({ in: 1, out: 2 })
+    expect(priceOf([model(1, null, null, true)], null)).toEqual({ in: 0, out: 0 })
   })
 
   it('limits: integers within bounds, exactly these keys', () => {
@@ -361,5 +363,48 @@ describe('ultra: meter and estimate', () => {
     expect(isUltraLimits({ ...ULTRA_DEFAULTS, cost: Number.NaN })).toBe(false)
     expect(isUltraLimits({ ...ULTRA_DEFAULTS, extra: 1 })).toBe(false)
     expect(isUltraLimits({ ...ULTRA_DEFAULTS, cost: 0.25 })).toBe(true)
+  })
+})
+
+describe('ultra: stop reasons of later iterations (QA 2026-11-23)', () => {
+  const QUESTION = 'Perché le api sono importanti?'
+
+  it('a model outage while extracting in iteration 2 rejects with the error (resumable), not "complete"', async () => {
+    const down = new Error('model down')
+    const f = fake({
+      onCall: (_c, kind) => {
+        if (kind === 'extract' && f.checkpoints.length) throw down
+      }
+    })
+    await expect(ultra(QUESTION, LIMITS, f.deps)).rejects.toBe(down)
+    expect(f.checkpoints).toHaveLength(1) // iteration 1 is kept for the resume
+  })
+
+  it('a search outage in iteration 2 rejects with the error, not "complete"', async () => {
+    const f = fake()
+    const search = f.deps.search
+    f.deps.search = async (q, n, s) => {
+      if (f.checkpoints.length) throw new Error('search down')
+      return search(q, n, s)
+    }
+    await expect(ultra(QUESTION, LIMITS, f.deps)).rejects.toThrow('search down')
+  })
+
+  it('a budget that cuts the extracts of a later iteration is the stop reason, never "complete"', async () => {
+    const hidden: number[] = []
+    for (let tokens = 42_000; tokens <= 42_500; tokens += 250) {
+      const f = fake({ reportPad: 15_000 })
+      const r = await ultra(QUESTION, { ...LIMITS, tokens }, f.deps).catch(() => undefined)
+      if (r?.stop !== 'complete') continue
+      const last = f.ops.slice(f.ops.findLastIndex((o) => o.op === 'ask:gaps'))
+      if (last.some((o) => o.op === 'read') && !last.some((o) => o.op === 'ask:extract')) hidden.push(tokens)
+    }
+    expect(hidden).toEqual([])
+  }, 60_000)
+
+  it('price: every model Automatic may fall back to counts, not only the first three', () => {
+    const model = (id: number, cost_in: number, cost_out: number) => ({ id, name: `m${id}`, enabled: true, local: false, context: null, cost_in, cost_out, json: true, checked_at: 1, check_error: null })
+    // Ranked by price: the dearest four comes fourth, reached once the first three fail during the run.
+    expect(priceOf([model(1, 1, 20), model(2, 1, 19), model(3, 1, 18), model(4, 5, 1)], null)).toEqual({ in: 5, out: 20 })
   })
 })

@@ -120,7 +120,9 @@ const COURSE_TIMEOUT_S = 600
 // shortcut: one output cap for every chat model; models whose max output is lower reject it with a clear error. Make it model metadata if that happens.
 const CHAT_MAX_TOKENS = 16_384
 const LOCAL_PROBE_TIMEOUT = 2_000
-const MODEL_FAILURES: ErrorCode[] = ['notFound', 'request', 'server', 'badResponse']
+// Not 'request': a 400 for this request (a history past the context window) says nothing about the model, and flagging
+// it would block every chat until checked again. The model check (models:check) still flags a model that rejects a fixed prompt.
+const MODEL_FAILURES: ErrorCode[] = ['notFound', 'server', 'badResponse']
 const CHECK_TIMEOUT_S = 30
 // A local server loads the model from disk on first use: measured 46 s for a 0.5B model with Ollama.
 // shortcut: one value for every loopback endpoint (local gateways to cloud models included), raise it if big local models time out.
@@ -434,7 +436,7 @@ async function runUltra(run: UltraRun, wc: WebContents): Promise<[Message, Messa
         checkpoint: (state) => saveUltraState(db, run.id, state),
         progress: (p) => !wc.isDestroyed() && wc.send('ultra:progress', id, p),
         signal: controller.signal,
-        price: priceOf(listModels(db), chat.model_id, AUTO_ATTEMPTS)
+        price: priceOf(listModels(db), chat.model_id)
       },
       history,
       saved

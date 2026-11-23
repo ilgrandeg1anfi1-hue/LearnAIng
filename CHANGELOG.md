@@ -3,6 +3,20 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
 ## [Non rilasciato]
+### Corretto
+QA multi-agente della Fase 7.5 (dettagli in `docs/QA_REPORT.md`).
+- **Conoscenza Ultra non supera più il limite di costo** quando i modelli economici falliscono e le chiamate passano a uno più caro: il prezzo della run considera tutti i modelli che Automatico può usare.
+- Conoscenza Ultra: un errore del modello o della ricerca, o un budget esaurito, dalla seconda iterazione in poi ferma la run con il motivo invece di chiuderla come completa.
+- Verifica: una citazione con un numero di fonte non valido, o oltre la quarta, rende l'affermazione non verificata invece di essere ignorata; parole sparse unite da "..." o parti molto distanti non contano come passaggio copiato; il riepilogo con sole contraddizioni apre il pannello.
+- Una risposta interrotta dal server senza fine dello stream viene segnalata come errore invece di essere salvata come completa.
+- Un errore "richiesta troppo lunga" (HTTP 400) non disattiva più il modello in tutte le chat.
+- Grafici: un asse con valori molto grandi non blocca più l'app; un'espressione troppo lunga o un numero malformato rendono il grafico non valido invece di disegnarlo sbagliato.
+- Esercizi e quiz con una riga che inizia con `>` nella domanda (es. codice Python) restano a scelta multipla.
+- Formule: un `$$` non chiuso non inghiotte più i paragrafi successivi. Lezioni con `\alpha`, `\sqrt` e simili non scritti come JSON valido non vengono più scartate.
+- Un `<think>` citato nel testo non cancella più il resto della risposta.
+- Ricerca: la stessa pagina con `www.` o parametri di tracciamento conta una volta; la pertinenza non confonde più parole che contengono la domanda (es. "api" in "capitale").
+- Chat lunghe: l'apertura di una chat da 1000 messaggi legge il database in 13 ms invece di circa 400 ms.
+- Contrasto della conferma di eliminazione portato a 4,5:1 nei due temi; nel percorso di studio Esc e Annulla riportano il focus al pulsante di partenza.
 
 ## [0.9.0] - 2026-11-23
 ### Aggiunto

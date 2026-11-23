@@ -345,7 +345,8 @@ svg {
 
 .confirm-delete .title {
   overflow: hidden;
-  color: var(--muted);
+  /* Darker than --muted in light: on the danger tint --muted reads under 4.5:1. */
+  color: light-dark(#4f4f54, var(--muted));
   font-size: 0.75rem;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -378,13 +379,14 @@ svg {
 button.destructive,
 .settings button.destructive {
   border-color: transparent;
-  background: var(--danger);
+  /* The light --danger in dark too: white on the dark one (#ff6961) reads under 3:1. */
+  background: light-dark(var(--danger), #d70015);
   color: #fff;
 }
 
 button.destructive:hover:not(:disabled),
 .settings button.destructive:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 85%, #000);
+  background: color-mix(in srgb, light-dark(var(--danger), #d70015) 85%, #000);
 }
 
 .prefs {

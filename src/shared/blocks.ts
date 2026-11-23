@@ -44,7 +44,7 @@ const EXERCISE_MAX = 8_000
 
 /** An answer → its Markdown parts and rich blocks, in order. `streaming`: the text is still arriving. */
 export function segments(text: string, streaming = false): Segment[] {
-  const lines = text.split('\n')
+  const lines = text.split(/\r?\n/) // CRLF too: a closing fence ending in \r would not match
   const out: Segment[] = []
   let markdown: string[] = []
   let exercises = 0
@@ -65,7 +65,7 @@ export function segments(text: string, streaming = false): Segment[] {
     if (kind !== 'chart' && kind !== 'exercise') {
       // Any other fence is copied whole, so a ```chart written inside it stays code.
       if (close < 0) close = lines.length - 1
-      markdown.push(...lines.slice(i, close + 1))
+      markdown = markdown.concat(lines.slice(i, close + 1)) // not push(...): a huge block overflows the argument list
       i = close
       continue
     }
@@ -75,7 +75,7 @@ export function segments(text: string, streaming = false): Segment[] {
         out.push({ kind: 'pending', block: kind })
         return out
       }
-      markdown.push(...lines.slice(i)) // cut off for good (a truncated answer): shown as code
+      markdown = markdown.concat(lines.slice(i)) // cut off for good (a truncated answer): shown as code
       break
     }
     const body = lines.slice(i + 1, close).join('\n')
@@ -84,7 +84,7 @@ export function segments(text: string, streaming = false): Segment[] {
     if (chart || exercise) {
       flush()
       out.push(chart ? { kind: 'chart', chart } : { kind: 'exercise', exercise: exercise!, index: exercises++ })
-    } else markdown.push(...lines.slice(i, close + 1)) // malformed: the code block as written
+    } else markdown = markdown.concat(lines.slice(i, close + 1)) // malformed: the code block as written
     i = close
   }
   flush()
@@ -126,7 +126,8 @@ export function toChart(body: string): Chart | undefined {
     }
     const functions = []
     for (const f of Array.isArray(v.functions) ? v.functions.slice(0, SERIES_MAX) : []) {
-      const expr = isRecord(f) ? text(f.expr, EXPR_MAX) : ''
+      // Too long is refused, not cut: a cut expression would draw another function.
+      const expr = isRecord(f) && typeof f.expr === 'string' && f.expr.trim().length <= EXPR_MAX ? f.expr.trim() : ''
       const fn = compile(expr, ['x', ...params.map((p) => p.name)])
       if (!fn) return undefined
       functions.push({ label: (isRecord(f) && text(f.label)) || expr, expr, f: fn })
@@ -164,6 +165,8 @@ export function toChart(body: string): Chart | undefined {
  * right), each optionally followed by "! why this option is wrong" lines, "? hint" lines, and "> solution" lines. Undefined if there is no question, the options are inconsistent,
  * or an open question has no solution to show.
  */
+const CHOICE = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/
+
 export function toExercise(body: string): Exercise | undefined {
   if (body.length > EXERCISE_MAX) return undefined
   const question: string[] = []
@@ -171,8 +174,11 @@ export function toExercise(body: string): Exercise | undefined {
   const solution: string[] = []
   const choices: Choice[] = []
   let part: 'question' | 'choices' | 'solution' = 'question'
-  for (const line of body.split('\n')) {
-    const choice = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line)
+  const lines = body.split('\n')
+  // With options, a "> quote" line before the first one is part of the question, not the solution.
+  const multiple = lines.some((l) => CHOICE.test(l))
+  for (const line of lines) {
+    const choice = CHOICE.exec(line)
     const answer = /^\s*>\s?(.*)$/.exec(line)
     const clue = /^\s*\?\s+(.*)$/.exec(line)
     const why = /^\s*!\s+(.*)$/.exec(line)
@@ -182,7 +188,7 @@ export function toExercise(body: string): Exercise | undefined {
     } else if (why && part === 'choices') {
       const last = choices[choices.length - 1]
       last.feedback = `${last.feedback} ${why[1].trim()}`.trim()
-    } else if (answer) {
+    } else if (answer && !(multiple && part === 'question')) {
       solution.push(answer[1])
       part = 'solution'
     } else if (clue && part !== 'solution') hint.push(clue[1])
@@ -226,7 +232,8 @@ type Token = { kind: 'num'; value: number } | { kind: 'name'; value: string } | 
 function tokens(expr: string): Token[] | undefined {
   const src = expr.replace(/\*\*/g, '^').replace(/[·×]/g, '*').replace(/[−–]/g, '-').replace(/π/g, 'pi')
   const out: Token[] = []
-  const re = /\s*(?:(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)|([a-zA-Z_]\w*)|([-+*/^(),]))/y
+  // A number may not run into a digit or a dot: "1.2.3" is malformed, not 1.2 * .3.
+  const re = /\s*(?:(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)(?![\d.])|([a-zA-Z_]\w*)|([-+*/^(),]))/y
   let at = 0
   while (at < src.length) {
     if (!src.slice(at).trim()) break
@@ -351,7 +358,8 @@ export function yRange(values: number[], given?: [number, number]): [number, num
   const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))]
   // The full extent unless a few values are far out (tan, 1/x): then the 2%..98% band.
   const [lo, hi] = sorted.length > 50 && at(0.98) - at(0.02) < (sorted.at(-1)! - sorted[0]) / 10 ? [at(0.02), at(0.98)] : [sorted[0], sorted.at(-1)!]
-  if (hi - lo < 1e-9) return [lo - 1, hi + 1]
+  // A flat line: ±1, or more at large magnitudes, where lo ± 1 rounds back to lo (a zero span draws NaN).
+  if (hi - lo < 1e-9) return [lo - Math.max(1, Math.abs(lo) * 1e-9), hi + Math.max(1, Math.abs(hi) * 1e-9)]
   const pad = (hi - lo) * 0.08
   return [lo - pad, hi + pad]
 }
@@ -377,7 +385,13 @@ export function ticks(min: number, max: number, count = 5): { values: number[]; 
   const error = raw / power
   const step = (error >= Math.sqrt(50) ? 10 : error >= Math.sqrt(10) ? 5 : error >= Math.SQRT2 ? 2 : 1) * power
   const values: number[] = []
-  for (let v = Math.ceil(min / step - 1e-9) * step; v <= max + step * 1e-9; v += step) values.push(Math.abs(v) < step * 1e-9 ? 0 : Number(v.toPrecision(12)))
+  // By index, with a cap: at large magnitudes v + step === v (and k + 1 === k), so a running sum would never end.
+  const first = Math.ceil(min / step - 1e-9)
+  const n = Math.min(Math.floor(max / step + 1e-9) - first, count * 4 + 4)
+  for (let i = 0; i <= n; i++) {
+    const v = (first + i) * step
+    values.push(Math.abs(v) < step * 1e-9 ? 0 : Number(v.toPrecision(12)))
+  }
   return { values, step }
 }
 

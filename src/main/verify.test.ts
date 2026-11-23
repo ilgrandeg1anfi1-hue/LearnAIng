@@ -159,3 +159,30 @@ describe('parseEvidence', () => {
     expect(parseEvidence('null')).toBeNull()
   })
 })
+
+describe('toEvidence: citations that cannot be checked (QA 2026-11-23)', () => {
+  const pages = ['Le api impollinano il 75% delle colture alimentari.', 'Secondo altri studi le api impollinano il 35% delle colture.']
+  const REAL = 'Le api impollinano il 75% delle colture'
+  const claim = (cites: unknown[]) => toEvidence({ claims: [{ text: 'C.', kind: 'fact', cites }], conflicts: [] }, pages)!.claims[0]
+
+  it('a citation with index 0, negative, too large or without a quote leaves the claim unverified', () => {
+    for (const bad of [{ n: 0, quote: REAL }, { n: -1, quote: REAL }, { n: 1000, quote: REAL }, { n: 1, quote: '' }, 'testo']) {
+      expect(claim([{ n: 1, quote: REAL }, bad]).verified, JSON.stringify(bad)).toBe(false)
+    }
+    expect(claim([{ n: 1, quote: REAL }]).verified).toBe(true)
+  })
+
+  it('past the four quotes shown, an invented one still counts and is the one shown', () => {
+    const c = claim([...Array.from({ length: 5 }, () => ({ n: 1, quote: REAL })), { n: 2, quote: 'il miele mondiale cresce del 40%' }])
+    expect(c.verified).toBe(false)
+    expect(c.quotes).toHaveLength(4)
+    expect(c.quotes[0]).toMatchObject({ n: 2, found: false })
+  })
+
+  it('scattered words joined by ellipses, or parts far apart, are not a copied passage', () => {
+    const page = `Le api sono in pericolo. Il rapporto della FAO dice che il governo non ha stanziato fondi per le api. ${'Altro testo. '.repeat(100)}Fine della pagina qui.`
+    expect(locate('le api ... FAO ... stanziato fondi', normalize(page))).toBeUndefined()
+    expect(locate('Le api sono in pericolo ... Fine della pagina qui', normalize(page))).toBeUndefined()
+    expect(locate('Le api sono in pericolo ... Il rapporto della FAO', normalize(page))).toBeDefined()
+  })
+})

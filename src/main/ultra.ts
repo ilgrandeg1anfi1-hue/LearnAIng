@@ -313,7 +313,6 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
   const extractSlot = limiter(EXTRACT_PARALLEL)
   const perIteration = pagesPerIteration(limits)
   const timeReserve = limits.minutes * 60_000 * TIME_RESERVE
-  let searchError: unknown
   let found = 0
 
   const show = (w: UltraState, stage: UltraStage) =>
@@ -345,6 +344,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     w.queries.push(...gaps.map((g) => g.query))
 
     show(w, 'search')
+    let searchError: unknown
     const linked = first ? userUrls(question).map((url) => ({ url, title: '' })) : []
     const results = [...linked, ...(await reader.search(gaps.map((g) => g.query), (e) => (searchError ??= e)))]
     found += results.length
@@ -383,14 +383,15 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
       w.sources.push({ n: w.sources.length + 1, url: e.page.url, title: e.page.title, text: e.facts.join('\n') })
       w.pages.push(e.page.text.slice(0, PAGE_CHARS))
     }
-    if (!w.sources.length) {
+    if (w.sources.length === before) {
+      // Nothing new because of a budget, a model or a search failure is not "complete": in any iteration, not just the
+      // first, the run stops with the reason (budget) or stays resumable (index.ts) with the error.
       if (skipped) throw new BudgetStop(skipped)
-      // A model outage is not "no sources": the run stays resumable (index.ts) with the model's error.
       if (extractError) throw extractError
-      if (!found && searchError) throw searchError
-      throw new ResearchError(found ? 'noSources' : 'noResults')
+      if (!results.length && searchError) throw searchError
+      if (!w.sources.length) throw new ResearchError(found ? 'noSources' : 'noResults')
+      return false // nothing new: another rewrite would say the same
     }
-    if (w.sources.length === before) return false // nothing new: another rewrite would say the same
 
     show(w, 'report')
     const conflicts = w.evidence?.conflicts.filter((c) => c.verified).map((c) => c.note) ?? []

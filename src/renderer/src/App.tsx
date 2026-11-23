@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Mous
 import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, Settings, Source, UltraLimits, UltraView, Unit, UnitStatus } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
-import { AUTO_ATTEMPTS, ranked, route } from '../../shared/router'
+import { ranked, route } from '../../shared/router'
 import { priceOf, ULTRA_DEFAULTS } from '../../shared/ultra'
 import { unitStatuses } from '../../shared/study'
 import type { AppMessage } from '../../shared/miniapp'
@@ -167,7 +167,7 @@ export default function App() {
   const shortName = (m: Model) => (enabled.filter((o) => o.name === m.name).length > 1 ? `${m.name} · ${m.provider}` : m.name)
   const live = pending?.chatId === currentId ? pending : null
   /** What Conoscenza Ultra charges per token for this chat (null: unknown, only the token limit applies). */
-  const ultraPrice = priceOf(models, modelId, AUTO_ATTEMPTS)
+  const ultraPrice = priceOf(models, modelId)
 
   /** Puts focus back on a row button once its inline control has closed (after the rerender, hence rAF). */
   function focusRowButton(id: number, action: 'rename' | 'delete') {

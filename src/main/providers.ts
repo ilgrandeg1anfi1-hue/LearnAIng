@@ -60,14 +60,19 @@ function openaiCompatible(c: Connection): Provider {
         if (!(e instanceof ProviderError && e.code === 'request' && e.detail.includes('max_completion_tokens'))) throw e
         res = await request(c, '/chat/completions', headers, { ...body, max_completion_tokens: maxTokens }, signal)
       }
+      let finished = false
       for await (const data of sse(c, res)) {
         if (data === '[DONE]') return
         const chunk = parse(c, data) as { error?: { message?: string }; choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[] }
         if (chunk.error) throw fail(c, 'server', chunk.error.message ?? data)
-        if (chunk.choices?.[0]?.finish_reason === 'length') onTruncated?.()
+        const reason = chunk.choices?.[0]?.finish_reason
+        if (reason === 'length') onTruncated?.()
+        if (typeof reason === 'string' && reason) finished = true
         const text = chunk.choices?.[0]?.delta?.content
         if (typeof text === 'string' && text) yield text
       }
+      // Neither [DONE] nor a finish reason: the connection dropped, and the partial text must not pass as complete.
+      if (!finished) throw fail(c, 'network', 'stream ended before [DONE]')
     },
     async models(signal = AbortSignal.timeout(MODELS_TIMEOUT)) {
       const res = await request(c, '/models', headers, undefined, signal)

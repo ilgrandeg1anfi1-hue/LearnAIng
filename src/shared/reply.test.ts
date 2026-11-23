@@ -17,3 +17,11 @@ describe('looksSmall', () => {
       expect(looksSmall(name), name).toBe(false)
   })
 })
+
+describe('stripThinking: a literal tag in the answer (QA 2026-11-23)', () => {
+  it('keeps the answer after an unclosed <think> that is not at the start', () => {
+    const text = 'Il tag `<think>` racchiude il ragionamento. Poi la risposta continua qui.'
+    expect(stripThinking(text)).toBe(text)
+    expect(stripThinking('  <think>ragiona ancora')).toBe('')
+  })
+})

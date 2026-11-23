@@ -430,3 +430,18 @@ describe('abort', () => {
     await expect(run).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
+
+describe('openai-compatible: a stream cut off (QA 2026-11-23)', () => {
+  it('a stream that ends without [DONE] or a finish reason is an error, not a complete answer', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(`data: ${JSON.stringify(delta('Il '))}\n\ndata: ${JSON.stringify(delta('mondo'))}\n\n`)
+    }
+    await expect(collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).rejects.toMatchObject({ code: 'network' })
+  })
+
+  it('a finish reason without [DONE] is a complete answer', async () => {
+    handler = (_req, res) => events(res, [delta('ok'), { choices: [{ delta: {}, finish_reason: 'stop' }] }])
+    expect(await collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).toBe('ok')
+  })
+})

@@ -34,13 +34,14 @@ export function tex(source: string, display: boolean): string {
 type MathToken = Tokens.Generic & { text: string; display: boolean }
 
 // $…$ follows Pandoc's rule, so prices are left alone ("$5 e $10"): no space just inside the dollars, no digit right after.
+// A formula never spans a blank line ((?!\n[ \t]*\n)): an unclosed delimiter would swallow the paragraphs after it.
 const INLINE = [
-  { re: /^\$\$(?!\$)([\s\S]+?)\$\$/, display: true },
-  { re: /^\\\[([\s\S]+?)\\\]/, display: true },
-  { re: /^\\\(([\s\S]+?)\\\)/, display: false },
+  { re: /^\$\$(?!\$)((?:(?!\n[ \t]*\n)[\s\S])+?)\$\$/, display: true },
+  { re: /^\\\[((?:(?!\n[ \t]*\n)[\s\S])+?)\\\]/, display: true },
+  { re: /^\\\(((?:(?!\n[ \t]*\n)[\s\S])+?)\\\)/, display: false },
   { re: /^\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\d)/, display: false }
 ]
-const BLOCK = /^ {0,3}(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])[ \t]*(?:\n+|$)/
+const BLOCK = /^ {0,3}(?:\$\$((?:(?!\n[ \t]*\n)[\s\S])+?)\$\$|\\\[((?:(?!\n[ \t]*\n)[\s\S])+?)\\\])[ \t]*(?:\n+|$)/
 
 /** marked extension: runs before marked's own escapes, which would turn "\(" into "(" and "\frac" into "frac". */
 export const mathExtension: MarkedExtension = {

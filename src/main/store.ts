@@ -357,16 +357,26 @@ export function listMessages(db: DatabaseSync, chatId: number): Message[] {
   const progress = db
     .prepare('SELECT p.* FROM lesson_progress p JOIN messages m ON m.id = p.message_id WHERE m.chat_id = ? ORDER BY p.message_id, p.step')
     .all(chatId) as (AppProgress & { message_id: number })[]
+  // Grouped once by message: filtering the whole chat's rows for each message grew quadratically with long chats.
+  const of = <R extends { message_id: number }>(rows: R[]) => {
+    const by = new Map<number, R[]>()
+    for (const r of rows) {
+      if (!by.has(r.message_id)) by.set(r.message_id, [])
+      by.get(r.message_id)!.push(r)
+    }
+    return by
+  }
+  const [p, c, s, a] = [of(progress), of(citations), of(sources), of(answers)]
   return messages.map((m) => ({
     ...m,
     truncated: Boolean(m.truncated),
     task: parseTask(m.task),
     evidence: parseEvidence(m.evidence),
     lesson: parseLesson(m.lesson),
-    progress: progress.filter((p) => p.message_id === m.id).map(({ step, state, right, wrong }) => ({ step, state, right, wrong })),
-    citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })),
-    sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text })),
-    answers: answers.filter((a) => a.message_id === m.id).map(({ block, choice }) => ({ block, choice }))
+    progress: (p.get(m.id) ?? []).map(({ step, state, right, wrong }) => ({ step, state, right, wrong })),
+    citations: (c.get(m.id) ?? []).map(({ n, document, page, text }) => ({ n, document, page, text })),
+    sources: (s.get(m.id) ?? []).map(({ n, url, title, text }) => ({ n, url, title, text })),
+    answers: (a.get(m.id) ?? []).map(({ block, choice }) => ({ block, choice }))
   }))
 }
 

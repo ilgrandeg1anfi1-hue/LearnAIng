@@ -7,7 +7,10 @@
 /** Separates a deep report from its source analysis in the streamed Markdown: an HTML comment renders as nothing. */
 export const ANALYSIS_MARK = '<!-- analysis -->'
 
-export const stripThinking = (text: string) => text.replace(/<think>[\s\S]*?(?:<\/think>\s*|$)/g, '').replace(/^\s+/, '')
+// Closed blocks anywhere; an unclosed one only at the start, where models stream it: a lone "<think>" later on (an
+// answer about the tag) is text, and dropping everything after it lost the rest of the answer.
+export const stripThinking = (text: string) =>
+  text.replace(/<think>[\s\S]*?<\/think>\s*/g, '').replace(/^\s*<think>[\s\S]*$/, '').replace(/^\s+/, '')
 
 // "qwen2.5:0.5b", "llama-3.2-3b-instruct", "gemma3:1b"; not "70b", "120b", nor model names without a size.
 const SIZE = /(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z])/i

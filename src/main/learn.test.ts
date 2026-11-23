@@ -238,3 +238,21 @@ describe('the mini-app document and its routes', () => {
     }
   })
 })
+
+describe('QA 2026-11-23 regressions', () => {
+  const explain = { kind: 'explain', title: 'a', text: 'x' }
+  const withQuiz = (choices: unknown[]) =>
+    toPlan({ title: 't', goal: 'g', steps: [explain, explain, { kind: 'quiz', title: 'q', question: 'Cosa stampa?\n>>> print(2)', choices, solution: 's' }] })?.steps.length
+
+  it("a quiz whose question has a '>' line still needs exactly one right option", () => {
+    expect(withQuiz([{ text: '1', correct: false, feedback: 'a' }, { text: '3', correct: false, feedback: 'b' }])).toBe(2)
+    expect(withQuiz([{ text: '1', correct: true }, { text: '3', correct: true }])).toBe(2)
+    expect(withQuiz([{ text: '1', correct: false, feedback: 'a' }, { text: '2', correct: true }])).toBe(3)
+  })
+
+  it('a plan with LaTeX backslashes the model did not double is kept', async () => {
+    const reply = String.raw`{"title":"Trig","goal":"g","steps":[{"kind":"explain","title":"a","text":"Sia $\alpha$ e $\sqrt{2}$."},{"kind":"explain","title":"b","text":"$\sum_{i} i$"}]}`
+    const l = await lesson('Trigonometria', [], 2, [], deps(async () => reply))
+    expect(l?.steps.map((s) => (s.kind === 'explain' ? s.text : ''))).toEqual([String.raw`Sia $\alpha$ e $\sqrt{2}$.`, String.raw`$\sum_{i} i$`])
+  })
+})
