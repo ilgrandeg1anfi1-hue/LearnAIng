@@ -1,9 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, session, shell, type WebContents } from 'electron'
 import { existsSync, mkdirSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { citedNumbers } from '../shared/citations'
+// Chart.js for the mini-apps, bundled as text: served only to them, by the learnaing-app:// protocol (ADR 019).
+import CHART_JS from '../../node_modules/chart.js/dist/chart.umd.min.js?raw'
+import { nextLevel, outcomes } from '../shared/lesson'
+import { toAppMessage } from '../shared/miniapp'
+import { APP_CSP, appDocument, appRoute, BRIDGE, lesson, mistakes, toMarkdown } from './learn'
 import { translate, type Key } from '../shared/i18n'
 import { presets, searchPresets } from '../shared/presets'
 import { stripThinking } from '../shared/reply'
@@ -16,7 +21,7 @@ import { askJson, FORMAT, languageRule, research, ResearchError, type Mode, type
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
 import { assessMessages, outlineMessages, studyContext, toAssessment, toOutline } from './study'
-import { plan, sendModes, taskPrompt, type SendMode } from './task'
+import { plan, sendModes, taskPrompt, type SendMode, type Task } from './task'
 import { freshState, ultra } from './ultra'
 import { isUltraLimits, priceOf, usd, type UltraLimits } from '../shared/ultra'
 import { fetchPage, readable } from './web'
@@ -38,6 +43,7 @@ import {
   needsConfirmation,
   type ModelMeta,
   portableLauncherDir,
+  rendererFile,
   type ProviderInput,
   type SearchInput,
   type Settings
@@ -62,6 +68,8 @@ import {
   deleteCourse,
   deleteNote,
   deleteUnit,
+  lessonApp,
+  saveAppProgress,
   getCourse,
   getUnit,
   listCourses,
@@ -104,7 +112,7 @@ const MESSAGE_MAX = 100_000
 // A course's goal can be a whole exam program pasted in; a note can be a saved deep report.
 const GOAL_MAX = 20_000
 const NOTE_MAX = 300_000
-// Exercise blocks per answer and options per exercise: generous bounds for the renderer's parser (src/renderer/src/blocks.ts).
+// Exercise blocks per answer and options per exercise: generous bounds for the shared parser (src/shared/blocks.ts).
 const EXERCISES_MAX = 100
 const CHOICES_MAX = 8
 // Outline and assessment: one JSON answer each, retried once, across up to AUTO_ATTEMPTS models.
@@ -137,6 +145,10 @@ const RESEARCH_MAX_TOKENS: Partial<Record<Phase, number>> = { plan: 2_048, extra
 // shortcut: same limits for every phase, raise LOCAL_ASK_TIMEOUT_S if big local models get cut off writing the report.
 const ASK_TIMEOUT_S = 180
 const LOCAL_ASK_TIMEOUT_S = 300
+// An interactive lesson: its plan, then up to three mini-apps written in parallel (learn.ts).
+const LESSON_TIMEOUT_S = 900
+// Steps of a lesson (learn.ts keeps at most 12): bound for the step numbers coming from the renderer.
+const LESSON_STEPS_MAX = 12
 /** Chat mode: how the model teaches. Research answers carry their own rules (research.ts). */
 const TUTOR = [
   'You are the tutor of a study app: help the user understand and remember, not just get an answer. Reply in the language of the user.',
@@ -149,7 +161,16 @@ const TUTOR = [
 
 // ELECTRON_RENDERER_URL is set by electron-vite in dev only; never trust it in a packaged build.
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
-const rendererUrl = devUrl ?? pathToFileURL(join(__dirname, '../renderer/index.html')).href
+// The UI comes from our own scheme, not file:// (SEC-03): file pages get extra privileges, and that fuse is now off.
+const RENDERER_ROOT = join(__dirname, '../renderer')
+const rendererUrl = devUrl ?? 'learnaing://app/index.html'
+
+// Both schemes behave like https for the page (secure context, origin of their own); neither bypasses CSP. Mini-apps
+// (ADR 019) get an opaque origin anyway from their sandbox, so learnaing-app:// only serves their documents and scripts.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'learnaing', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: 'learnaing-app', privileges: { standard: true, secure: true } }
+])
 
 // Portable exe: all data next to it (only when the portable launcher started us). Unpackaged runs (dev, E2E) may use a scratch dir.
 const portableDir = portableLauncherDir(process.env.PORTABLE_EXECUTABLE_DIR, process.env.PORTABLE_EXECUTABLE_FILE, existsSync)
@@ -269,7 +290,7 @@ const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip =
  * returns the most output it may write (it throws when a budget is gone); `onDelta` counts every delta; `signal` cuts
  * the call off (budget or deadline) and is never answered by trying the next candidate.
  */
-type AskOptions = { signal?: AbortSignal; onAttempt?: () => number; onDelta?: (delta: string) => void }
+type AskOptions = { signal?: AbortSignal; onAttempt?: () => number; onDelta?: (delta: string) => void; json?: boolean }
 
 function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: string) => void) {
   const used = new Set<string>()
@@ -293,7 +314,8 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
         const maxTokens = Math.min(cap, RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS)
         // Only the streamed answer is shown: a cut-off plan or extract reply just fails validation and is retried.
         const onTruncated = () => (reply.truncated ||= stream)
-        const options = { model: model.name, json: model.json && !stream, maxTokens, signal: AbortSignal.any([signal, attempt, ...(o.signal ? [o.signal] : [])]), onTruncated }
+        // JSON mode for structured replies, unless the caller wants text (a mini-app's HTML, learn.ts).
+        const options = { model: model.name, json: model.json && !stream && o.json !== false, maxTokens, signal: AbortSignal.any([signal, attempt, ...(o.signal ? [o.signal] : [])]), onTruncated }
         for await (const delta of p.stream(messages, options)) {
           text += delta
           o.onDelta?.(delta)
@@ -453,6 +475,41 @@ async function runUltra(run: UltraRun, wc: WebContents): Promise<[Message, Messa
   }
 }
 
+/**
+ * An interactive lesson for a chat message (learn.ts, ADR 019); progress goes to the renderer as `research:progress`.
+ * Adaptive: the level follows how the student did in the chat's last lesson (quiz answers and the mini-apps' own
+ * checks), and its mistakes are revisited first. Resolves to the question and the lesson, or null if stopped.
+ */
+async function runLesson(chatId: number, question: string, pinnedId: number | null, saved: Message[], task: Task, context: string, wc: WebContents) {
+  const controller = new AbortController()
+  const timeout = AbortSignal.timeout(LESSON_TIMEOUT_S * 1000)
+  running.set(chatId, controller)
+  try {
+    const signal = AbortSignal.any([controller.signal, timeout])
+    const { ask, reply } = asker(pinnedId, signal)
+    const last = saved.findLast((m) => m.lesson)
+    const level = last?.lesson ? nextLevel(last.lesson.level, outcomes(last.lesson, last.answers, last.progress)) : task.simple ? 1 : 2
+    const missed = last?.lesson ? mistakes(last.lesson, last.answers, last.progress) : []
+    const history = saved.map(({ role, content }) => ({ role, content }))
+    const result = await lesson(question, history, level, missed, {
+      ask: (phase, messages, json) => ask(phase, messages, false, { json }),
+      progress: (p) => !wc.isDestroyed() && wc.send('research:progress', chatId, p),
+      signal,
+      context
+    })
+    if (!result) throw new Error(t('lesson.bad'))
+    if (!getChat(db, chatId)) return null // chat deleted meanwhile
+    const content = toMarkdown(result, { goal: t('lesson.goal'), interactive: t('lesson.interactive'), quiz: t('lesson.kind.quiz') })
+    return [addMessage(db, chatId, 'user', question), addMessage(db, chatId, 'assistant', content, [], [], { ...reply(), task, lesson: result })] as [Message, Message]
+  } catch (e) {
+    if (controller.signal.aborted) return null // stopped: a half-built lesson is not kept
+    if (timeout.aborted) throw new Error(t('models.checkTimeout', { seconds: String(LESSON_TIMEOUT_S) }), { cause: e })
+    throw explain(e)
+  } finally {
+    running.delete(chatId)
+  }
+}
+
 async function confirmOpenExternal(url: string): Promise<void> {
   if (!isExternalUrl(url)) return
   // Show and open the same normalised form: punycode for IDN, control characters gone.
@@ -471,8 +528,12 @@ async function confirmOpenExternal(url: string): Promise<void> {
 // Applies to every webContents, including any created later.
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-navigate', (e) => e.preventDefault())
-  // will-navigate covers only the main frame: subframes need their own check.
-  contents.on('will-frame-navigate', (e) => e.preventDefault())
+  // will-frame-navigate also covers subframes. The only frames allowed: a lesson's mini-app (ADR 019), in a frame of our
+  // own page. A mini-app cannot go anywhere else (web pages, data: or file: URLs), nor open frames of its own.
+  contents.on('will-frame-navigate', (e) => {
+    const route = appRoute(e.url)
+    if (e.isMainFrame || !route || !('message' in route) || e.frame?.parent !== contents.mainFrame) e.preventDefault()
+  })
   contents.on('will-attach-webview', (e) => e.preventDefault())
   contents.setWindowOpenHandler(({ url }) => {
     confirmOpenExternal(url).catch((e) => console.error(e))
@@ -506,6 +567,8 @@ function createWindow(): void {
       webSecurity: true
     }
   })
+  // WebRTC opens UDP connections that no CSP or request filter sees: off, so a mini-app has no way out (ADR 019).
+  win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   win.loadURL(rendererUrl).catch((e) => console.error(e))
 }
 
@@ -522,6 +585,32 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler(() => false)
   // The app downloads nothing: a `download` link in model output must not save files behind the link confirmation.
   session.defaultSession.on('will-download', (e) => e.preventDefault())
+  // No page of ours talks to the network: providers, search and pages are fetched by main (Node), never by Chromium.
+  // Every web request from a page or frame is cancelled, so a mini-app (or a page CSP failed to stop) reaches nothing;
+  // only the dev server is allowed, in dev.
+  const devHost = devUrl ? new URL(devUrl).host : null
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) =>
+    callback({ cancel: !devHost || new URL(details.url).host !== devHost })
+  )
+  // WebRTC (TURN over TCP) gets past both CSP and the request filter. The window allows it only proxied connections
+  // (createWindow), and the only proxy is one that does not exist: no way out (ADR 019, checked by e2e/lessons.spec.ts).
+  void session.defaultSession.setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: devHost ?? '<-loopback>' })
+  // The UI's files, read only from the renderer build folder.
+  protocol.handle('learnaing', (request) => {
+    const file = request.method === 'GET' ? rendererFile(RENDERER_ROOT, request.url) : null
+    return file ? net.fetch(pathToFileURL(file).href) : new Response(null, { status: 404 })
+  })
+  // Mini-apps (ADR 019): a lesson step's HTML in our document (CSP first), Chart.js and the bridge. Nothing else.
+  protocol.handle('learnaing-app', (request) => {
+    const route = request.method === 'GET' ? appRoute(request.url) : null
+    const headers = { 'content-security-policy': APP_CSP, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' }
+    if (route && 'lib' in route) {
+      return new Response(route.lib === 'chart.js' ? CHART_JS : BRIDGE, { headers: { ...headers, 'content-type': 'text/javascript; charset=utf-8' } })
+    }
+    const html = route && lessonApp(db, route.message, route.step)
+    if (html === undefined || html === null) return new Response(null, { status: 404 })
+    return new Response(appDocument(html, settings().language), { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
+  })
 
   const file = join(dataDir ?? app.getPath('userData'), 'learnaing.db')
   try {
@@ -595,6 +684,8 @@ app.whenReady().then(() => {
         documents: hasDocuments,
         engine: getSearchEngine(db) !== null
       })
+      // An interactive lesson instead of a chat answer (ADR 019): never with the web (task.ts).
+      if (task.lesson) return runLesson(id, content as string, chat.model_id, saved, task, context, sender as WebContents)
       let result: (Report & { sources: Source[]; reply: Reply }) | undefined
       if (task.web !== 'none') {
         const controller = new AbortController()
@@ -723,6 +814,20 @@ app.whenReady().then(() => {
     }
   )
   handle('messages:cancel', (a) => a.length === 1 && isId(a[0]), (chatId) => running.get(chatId as number)?.abort())
+  // What a lesson's mini-app reported (ADR 019): checked here again with the same fixed schema the renderer used.
+  // Only its saved state and right/wrong checks are kept, and only for a mini-app step of a saved lesson.
+  handle(
+    'lessons:app',
+    (a) => {
+      const report = a.length === 3 && isId(a[0]) && Number.isInteger(a[1]) && (a[1] as number) >= 0 && (a[1] as number) < LESSON_STEPS_MAX ? toAppMessage(a[2]) : null
+      return report?.type === 'state' || report?.type === 'result'
+    },
+    (messageId, step, data) => {
+      const report = toAppMessage(data)!
+      const saved = saveAppProgress(db, messageId as number, step as number, report.type === 'state' ? { state: report.state } : { correct: report.type === 'result' && report.correct })
+      if (!saved) throw new Error(`Unknown mini-app ${messageId}/${step}`)
+    }
+  )
 
   // Conoscenza Ultra (ADR 018). Stop is messages:cancel, like every other answer.
   handle('ultra:get', (a) => a.length === 1 && isId(a[0]), (chatId) => {

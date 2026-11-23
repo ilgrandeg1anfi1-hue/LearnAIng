@@ -5,8 +5,10 @@ import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
 import { AUTO_ATTEMPTS, ranked, route } from '../../shared/router'
 import { priceOf, ULTRA_DEFAULTS } from '../../shared/ultra'
 import { unitStatuses } from '../../shared/study'
+import type { AppMessage } from '../../shared/miniapp'
 import { CourseView, NewCourse } from './Course'
 import { EvidencePanel, EvidenceSummary } from './Evidence'
+import { LessonView } from './Lesson'
 import SettingsView from './Settings'
 import { UltraConfirm, UltraPanel } from './Ultra'
 import { BookIcon, CloseIcon, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
@@ -17,10 +19,12 @@ type Prefs = Required<Settings>
 const sendModes = ['auto', 'chat', 'normal', 'deep', 'ultra'] as const
 type Mode = (typeof sendModes)[number]
 // Follow-ups on the last answer (ADR 016): plain requests the task engine recognizes, sent in mode auto.
-const studyActions = ['deeper', 'simplify', 'examples', 'exercises', 'chart', 'review'] as const
+const studyActions = ['deeper', 'simplify', 'examples', 'exercises', 'chart', 'lesson', 'review'] as const
 /** Subjects where a chart can make the last answer clearer: only then is "Chart" offered. */
 const CHARTABLE = ['math', 'science', 'compare']
 const CHART_BLOCK = /^ {0,3}(?:`{3,}|~{3,}) *chart\s*$/m
+/** Subjects an interactive lesson (ADR 019) can teach: only then is "Interactive lesson" offered. */
+const TEACHABLE = ['explain', 'math', 'science', 'learn']
 /** Models offered by the chat's model picker besides "Automatic". */
 const PICKER_SIZE = 8
 const themes = ['system', 'light', 'dark'] as const
@@ -142,6 +146,10 @@ export default function App() {
   const t = useCallback((key: Key, vars?: Record<string, string>) => translate(language, key, vars), [language])
   const answerExercise = useCallback(
     (messageId: number, block: number, choice: number) => void window.api.answerExercise(messageId, block, choice).catch((e: unknown) => setError(errorText(e))),
+    []
+  )
+  const saveAppProgress = useCallback(
+    (messageId: number, step: number, report: AppMessage) => void window.api.saveAppProgress(messageId, step, report).catch((e: unknown) => setError(errorText(e))),
     []
   )
 
@@ -738,15 +746,27 @@ export default function App() {
                       ) : (
                         <article key={m.id} className="message assistant" data-message={m.id}>
                           <h2 className="sr-only">{t('role.assistant')}</h2>
-                          <Prose
-                            content={m.content}
-                            t={t}
-                            citations={m.citations}
-                            citeLabel={t('cite.open')}
-                            messageId={m.id}
-                            answers={m.answers}
-                            onAnswer={answerExercise}
-                          />
+                          {m.lesson ? (
+                            <LessonView
+                              message={m}
+                              t={t}
+                              lang={language}
+                              onAnswer={answerExercise}
+                              onReport={saveAppProgress}
+                              onNext={!live && m.id === messages.at(-1)?.id ? () => void send(t('lesson.nextPrompt')) : undefined}
+                              disabled={sending || !ready}
+                            />
+                          ) : (
+                            <Prose
+                              content={m.content}
+                              t={t}
+                              citations={m.citations}
+                              citeLabel={t('cite.open')}
+                              messageId={m.id}
+                              answers={m.answers}
+                              onAnswer={answerExercise}
+                            />
+                          )}
                           {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
                           <EvidenceSummary message={m} t={t} onOpen={(b) => openChecks(m.id, b)} />
                           <ReplyNotes message={m} t={t} />
@@ -1005,10 +1025,14 @@ export default function App() {
   )
 }
 
-/** The study actions under an answer: "Continue" when it was cut off, "Chart" only where a chart can help and there is none yet. */
+/**
+ * The study actions under an answer: "Continue" when it was cut off, "Chart" only where a chart can help and there is
+ * none yet, "Interactive lesson" for a topic to learn that is not a lesson already (a lesson has its own "Next lesson").
+ */
 function studyFor(m: Message) {
-  const chart = m.task?.intents.some((i) => CHARTABLE.includes(i)) && !CHART_BLOCK.test(m.content)
-  return [m.truncated ? ('continue' as const) : ('next' as const), ...studyActions.filter((k) => k !== 'chart' || chart)]
+  const chart = !m.lesson && m.task?.intents.some((i) => CHARTABLE.includes(i)) && !CHART_BLOCK.test(m.content)
+  const lesson = !m.lesson && m.task?.intents.some((i) => TEACHABLE.includes(i))
+  return [m.truncated ? ('continue' as const) : ('next' as const), ...studyActions.filter((k) => (k !== 'chart' || chart) && (k !== 'lesson' || lesson))]
 }
 
 /** What the task engine chose for an answer, in a few words: only when it chose (mode auto) something beyond a plain reply. */
@@ -1016,6 +1040,7 @@ function taskSummary(task: Message['task'], t: T): string {
   if (!task?.auto) return ''
   const parts = [
     task.web !== 'none' && t(`task.web.${task.web}`),
+    task.lesson && t('task.lesson'),
     ...task.intents.filter((i) => i !== 'research').map((i) => t(`task.intent.${i}`)),
     task.depth !== 'standard' && t(`task.depth.${task.depth}`)
   ].filter((p): p is string => Boolean(p))

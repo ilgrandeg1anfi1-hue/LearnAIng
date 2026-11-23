@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Fase 7 — Lezioni interattive: completata** (2026-11-23, versione 0.9.0, branch `fase7`, ADR 019). Lezioni da piano JSON validato con spiegazioni, grafici, quiz con feedback sull'errore e fino a tre mini-app generate (simulazioni, diagrammi, esercitazioni) isolate in iframe sandbox; stato e risultati salvati e ripristinati; livello adattivo e ripasso degli errori nella lezione successiva. SEC-03 chiuso (UI da `learnaing://`). Verifica completa verde (vedi la sezione sotto). Verificato con i mock; prova con modelli reali ancora da fare. Tag `fase7` (locale, non pushato).
+
 **Fase 6 — Conoscenza Ultra: completata** (2026-11-22, versione 0.8.0, branch `fase6`, ADR 018). Ricerca iterativa (lacune → query → lettura → report → verifica) con limiti di iterazioni, fonti, token, costo e tempo, stima e conferma prima dell'avvio, budget controllati anche durante le chiamate, annullamento, stato nel DB a ogni iterazione e ripresa dopo un crash, pannello di avanzamento. Verifica completa verde (vedi la sezione sotto). Verificato con i mock; prova con modelli reali ancora da fare. Tag `fase6` (locale, non pushato).
 
 **Fase 5 — Verification Engine: completata** (2026-11-22, versione 0.7.0, branch `fase5`, ADR 017). Dopo ogni Ricerca e Ricerca profonda: affermazioni estratte e classificate (fatto, ipotesi, incerto), citazioni accettate solo se il passaggio è una sottostringa normalizzata della pagina scaricata, contraddizioni tra fonti, pannello di verifica con citazioni cliccabili che portano al passaggio. Verifica completa verde (vedi la sezione sotto). Verificato con i mock; prova con modelli reali ancora da fare. Tag `fase5` (locale, non pushato).
@@ -237,6 +239,25 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - **Verifica:** `npm run lint` verde; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati (nuovo `e2e/courses.spec.ts`, contrasto delle nuove viste in `e2e/theme.spec.ts`); `npm run dist:local` verde.
 - **Limiti:** valutazione affidata al modello, sugli ultimi scambi della chat; il contesto del percorso arriva solo alla modalità Chat (Ricerca e Ricerca profonda in un argomento usano solo la cronologia); niente ripetizione dilazionata, riordino o esportazione dei percorsi (scartati in ADR 015); non provato dal vivo con un modello reale (servizi esterni instabili, vedi blocco 3).
 
+## Fase 7 — Lezioni interattive (2026-11-23, ADR 019)
+- **Quando**: `task.ts` imposta `lesson` per richieste esplicite (lezione interattiva, simulazione, fammi provare, prossima lezione, IT/EN) e per imparare matematica o scienze; mai con web, documenti o calcoli. Azione "Lezione interattiva" sotto spiegazioni, matematica, scienze e lezioni.
+- **Generazione** (`src/main/learn.ts`, dipendenze iniettate): piano JSON (2–12 passi: `explain`, `example`, `chart`, `quiz` con `feedback` per opzione, ≤ 3 mini-app `simulation`/`diagram`/`practice`) validato a mano e richiesto una volta se non valido; mini-app scritte in parallelo in modalità testo (`AskOptions.json = false`), blocco ```` ```html ```` troncato o > 120 kB richiesto una volta, poi il passo resta spiegazione (`missing`). Contesto del percorso di studio incluso. Timeout 15 min, Interrompi annulla tutto. `runLesson` in `index.ts`.
+- **Isolamento**: `learnaing-app://` (`appRoute`, `appDocument`, `APP_CSP`, `BRIDGE`) serve solo l'HTML dei passi mini-app salvati, Chart.js (impacchettato come testo con `?raw`) e il bridge; CSP in header e primo `<meta>`. Iframe `sandbox="allow-scripts"`, `will-frame-navigate` limitato ai frame delle lezioni, `frame-src learnaing-app:` nella CSP del renderer, `webRequest` cancella http(s)/ws(s), WebRTC solo via proxy inesistente (`127.0.0.1:9`).
+- **Messaggi**: `src/shared/miniapp.ts` (`ready`, `resize`, `result`, `state`, `init`; chiavi esatte, stato JSON ≤ 16 kB, altezza limitata). Renderer: solo dal `contentWindow` del proprio iframe con origine `"null"`; risultati a ≥ 300 ms, stato al massimo ogni 500 ms e salvato anche all'uscita. Main: `lessons:app` rivalida e `saveAppProgress` scrive solo per passi mini-app esistenti, contatori con tetto.
+- **Persistenza**: migrazione 13 (`messages.lesson`, `lesson_progress`), quiz in `exercise_answers` (blocco = passo). `toLesson` rivalida la lezione riletta.
+- **Adattività** (`src/shared/lesson.ts`): `outcomes`, `nextLevel` (≥ 80% → +1, < 50% → −1, < 2 verifiche → uguale), `mistakes` nel prompt della lezione successiva; livello iniziale 2 (1 per domande semplici).
+- **UI** (`src/renderer/src/Lesson.tsx`): intestazione con livello e obiettivo, passi per tipo, quiz con feedback sull'errore (`Exercise` esportato, anche negli esercizi delle risposte con le righe `! perché`), mini-app con interruttori Teoria/Attività, punteggio, livello successivo e "Prossima lezione".
+- **SEC-03 chiuso**: UI da `learnaing://app/` (`rendererFile` con test di path traversal), fuse `GrantFileProtocolExtraPrivileges` spento (verificato con `@electron/fuses read`), `isTrustedSender` per schema e host.
+- **Difetto di sicurezza trovato dai test e corretto**: una mini-app ostile apriva una connessione TURN su TCP verso un server locale (CSP e `webRequest` non vedono WebRTC; la direttiva CSP `webrtc` non è applicata da Chromium). Chiuso con il proxy di sessione inesistente; l'E2E fallisce senza la correzione.
+- **Test**: `learn.test.ts`, `miniapp.test.ts`, nuovi casi in `task.test.ts`, `store.test.ts`, `security.test.ts`, `blocks.test.ts`. E2E `e2e/lessons.spec.ts`: generazione e resa, quiz con feedback, mini-app ostile (DOM padre, top, storage, cookie, IndexedDB, popup, `window.api`, fetch, immagini, WebSocket, TURN TCP/UDP, STUN, navigazione della finestra e del frame: nulla arriva al server di prova), Chart.js locale, cursore e verifiche salvati e ripristinati dopo il riavvio, lezione successiva di un livello sopra con l'errore nel prompt.
+- **Verifica:** `npm run lint` verde; `npm test` **504 passati** (erano 436); `npm run test:e2e` **25 passati, 3 saltati**; `npm run dist:local` → `learnaing-0.9.0-portable.exe`; `app.asar` impacchettato avviato con l'Electron di sviluppo (SAC blocca l'exe): UI da `learnaing://`, lezione e mini-app con Chart.js funzionanti. `/security-review`: nessuna vulnerabilità ad alta confidenza.
+- **Limiti:**
+  - una mini-app può occupare la CPU del renderer finché la chat è aperta;
+  - qualità delle mini-app dipendente dal modello (un modello piccolo può scrivere attività rotte o banali);
+  - una lezione con tre mini-app costa 4 chiamate e può durare minuti;
+  - una mini-app che naviga il proprio frame lo perde (pagina d'errore) fino alla riapertura della chat;
+  - non provato con modelli reali.
+
 ## Correzioni dai report QA (2026-11-23, branch `fase6`)
 Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_REPORT_2026-11-22.md`, `QA_VERIFICA_2026-11-22.md`.
 - **QA-011 + QV-001**: `runReadable(worker, timeout, signal)` (`web.ts`) termina il worker all'abort e toglie il listener alla fine; `readPage` (`index.ts`) non usa più `Promise.race`.
@@ -255,7 +276,7 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
   - `toTask()`: validazione del compito riletto dal DB.
 
   Il compito entra in `messages:send`: la modalità `auto` è predefinita e manda al web solo le richieste che lo chiedono; `taskPrompt` si aggiunge al prompt del tutor e al `guide` delle Ricerche (`research.ts`). Se manca il motore, o la ricerca fallisce, Automatica risponde in chat con un avviso.
-- **Blocchi delle risposte** in `src/renderer/src/blocks.ts`, puro: ```` ```chart ```` (JSON validato) ed ```` ```exercise ```` (formato a righe), con un parser di espressioni senza `eval`. `Prose` (`ui.tsx`) disegna grafici SVG ed esercizi; `renderMarkdown` ha l'opzione `inline` per le opzioni degli esercizi.
+- **Blocchi delle risposte** in `src/renderer/src/blocks.ts` (dalla Fase 7 `src/shared/blocks.ts`), puro: ```` ```chart ```` (JSON validato) ed ```` ```exercise ```` (formato a righe), con un parser di espressioni senza `eval`. `Prose` (`ui.tsx`) disegna grafici SVG ed esercizi; `renderMarkdown` ha l'opzione `inline` per le opzioni degli esercizi.
 - **Persistenza**: migrazione 10 con `messages.task` (JSON) e `exercise_answers` (CASCADE con il messaggio), e canale `messages:answer`.
 - **UI**: modalità Automatica, azioni Prosegui l'analisi, Semplifica, Esempi, Esercizi e Grafico, riepilogo del compito e avvisi di ripiego sotto la risposta. In `App.tsx`, `t` è stabile (`useCallback`) così le risposte memoizzate non si ridisegnano a ogni tasto.
 - **Difetti trovati dai test e corretti**:
@@ -311,6 +332,7 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
 
 ## Prossimi passi
+- Prova dal vivo della Fase 7 con un modello grande: qualità e correttezza delle mini-app generate, quante falliscono, tempo di generazione, adattività su più lezioni.
 - Prova dal vivo della Fase 6 con un modello grande e prezzi impostati: qualità delle lacune e delle query, spesa reale rispetto al contatore, quante iterazioni servono di solito, tempo per iterazione.
 - Prova dal vivo della Fase 5 con un modello grande: quante affermazioni risultano verificate su report reali, passaggi copiati alla lettera o parafrasati, contraddizioni vere e false, tempo in più della verifica; controllare che il link `#:~:text=` apra il passaggio nel browser di sistema.
 - Prova dal vivo della Fase 4.5 con un modello grande: formati ```` ```chart ```` / ```` ```exercise ```` rispettati, classificazione su domande reali e falsi positivi del web in Automatica (es. "prezzo" in un problema di matematica).
@@ -340,7 +362,7 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
   **Pulizia completata (2026-11-20):** certificato rimosso da `CurrentUser\Root` e `CurrentUser\TrustedPublisher` (verificato; assente anche dagli store `LocalMachine`). Resta in `CurrentUser\My` con la chiave di firma, non attendibile. Le firme degli exe in `dist/` risultano ora non verificabili (`UnknownError`), come previsto.
   **Verifica avvio exe: superata (2026-11-20)** in macchina virtuale: dopo l'avviso SmartScreen (autore sconosciuto → "Esegui comunque") l'app mostra titolo e `v0.0.0`, quindi preload e IPC funzionano nell'exe impacchettato. La persistenza delle chat è coperta solo dall'E2E (non c'è ancora UI chat). Build testata (SHA256): portable `CCBF4D2457E4BC26A6C778F32423FF4E5082A3D2357860000C96DEA689EC727F`, setup `C1EABF5DFC3B3B375EA2B9997370BEE43AA06256CB9EBC86B3B73E0D6813E801`.
 - `npm audit`: 6 vulnerabilità moderate in `electron-builder` (minimatch via `@electron/universal`, solo build). Nessuna alta; la CI fallisce solo da `high` in su.
-- Audit 2026-11-21, SEC-03: renderer su `file://` con `GrantFileProtocolExtraPrivileges` attivo, rinviato alla Fase 7 per decisione dell'utente.
+- Audit 2026-11-21, SEC-03: chiuso in Fase 7 (UI da `learnaing://app/`, fuse spento).
 - Audit 2026-11-21, SEC-11: job `publish` di `release.yml` (`contents: write`): da verificare al primo tag `v*`.
 - Audit 2026-11-21, SEC-12: sanitizzazione Markdown senza test unitario (Vitest non ha il DOM).
 - GitHub secret scanning e push protection: **attivi** dal 2026-11-20 (gratuiti con il repo pubblico), in aggiunta a gitleaks (hook locale e job `secrets` in CI).

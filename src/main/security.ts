@@ -1,19 +1,36 @@
 // Pure checks used at the main-process trust boundary (no electron import so Vitest can run them).
 import { BlockList, isIP } from 'node:net'
-import { dirname, resolve } from 'node:path'
+import { dirname, resolve, sep } from 'node:path'
 import { kinds, type Kind } from './providers'
 import { searchKinds, type SearchKind } from './search'
 
-/** True only if the IPC sender frame is our renderer page (same file path, or same dev-server origin). */
+/**
+ * True only if the IPC sender frame is our renderer page: same scheme and host (learnaing://app, or the dev server's
+ * origin), or the same path for file:. Compared by host, not `origin`: Node gives custom schemes the origin "null".
+ */
 export function isTrustedSender(frameUrl: string | undefined, rendererUrl: string): boolean {
   if (!frameUrl) return false
   try {
     const f = new URL(frameUrl)
     const r = new URL(rendererUrl)
     if (f.protocol !== r.protocol) return false
-    return f.protocol === 'file:' ? f.pathname === r.pathname : f.origin === r.origin
+    return f.protocol === 'file:' ? f.pathname === r.pathname : f.host === r.host && f.host !== ''
   } catch {
     return false
+  }
+}
+
+/** A learnaing://app/… URL → the file under `root` it names (`/` is index.html), or null outside `root` or malformed. */
+export function rendererFile(root: string, url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'learnaing:' || u.host !== 'app') return null
+    const path = decodeURIComponent(u.pathname === '/' ? '/index.html' : u.pathname)
+    const file = resolve(root, `.${path}`)
+    const base = resolve(root)
+    return !path.includes('\0') && file.startsWith(base + sep) ? file : null
+  } catch {
+    return null
   }
 }
 

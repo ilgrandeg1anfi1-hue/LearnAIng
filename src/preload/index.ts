@@ -7,6 +7,7 @@ import type { Unit, UnitStatus } from '../shared/study'
 import type { Evidence } from '../main/verify'
 import type { UltraProgress } from '../main/ultra'
 import type { UltraLimits, UltraView } from '../shared/ultra'
+import type { AppMessage } from '../shared/miniapp'
 
 // Only specific functions, never ipcRenderer itself. Arguments are validated again in main.
 const api = {
@@ -28,6 +29,8 @@ const api = {
   /** Saves the student's answer to exercise number `block` of an answer: the option picked, or -1 = solution shown. */
   answerExercise: (messageId: number, block: number, choice: number): Promise<void> => ipcRenderer.invoke('messages:answer', messageId, block, choice),
   cancelMessage: (chatId: number): Promise<void> => ipcRenderer.invoke('messages:cancel', chatId),
+  /** What a lesson's mini-app reported (ADR 019): a `state` or `result` message of src/shared/miniapp.ts, checked again in main. */
+  saveAppProgress: (messageId: number, step: number, report: AppMessage): Promise<void> => ipcRenderer.invoke('lessons:app', messageId, step, report),
   /** Subscribes to reply deltas; returns the unsubscribe function. */
   onDelta: (listener: (chatId: number, text: string) => void): (() => void) => {
     const wrapped = (_event: IpcRendererEvent, chatId: number, text: string) => listener(chatId, text)

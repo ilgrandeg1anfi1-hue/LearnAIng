@@ -20,7 +20,9 @@ export type Chart =
     }
   | { type: 'line' | 'scatter'; title: string; x: string; y: string; series: { label: string; points: [number, number][] }[] }
   | { type: 'bar'; title: string; x: string; y: string; labels: string[]; series: { label: string; values: number[] }[] }
-export type Exercise = { question: string; choices: { text: string; correct: boolean }[]; hint: string; solution: string }
+/** `feedback`: why the student who picks this option is wrong (shown after a wrong answer); empty if none. */
+export type Choice = { text: string; correct: boolean; feedback: string }
+export type Exercise = { question: string; choices: Choice[]; hint: string; solution: string }
 export type Segment =
   | { kind: 'markdown'; text: string }
   | { kind: 'chart'; chart: Chart }
@@ -159,7 +161,7 @@ export function toChart(body: string): Chart | undefined {
 
 /**
  * An ```exercise block: the question, then for multiple choice "- [ ] option" / "- [x] right option" (exactly one
- * right), "? hint" lines, and "> solution" lines. Undefined if there is no question, the options are inconsistent,
+ * right), each optionally followed by "! why this option is wrong" lines, "? hint" lines, and "> solution" lines. Undefined if there is no question, the options are inconsistent,
  * or an open question has no solution to show.
  */
 export function toExercise(body: string): Exercise | undefined {
@@ -167,15 +169,19 @@ export function toExercise(body: string): Exercise | undefined {
   const question: string[] = []
   const hint: string[] = []
   const solution: string[] = []
-  const choices: { text: string; correct: boolean }[] = []
+  const choices: Choice[] = []
   let part: 'question' | 'choices' | 'solution' = 'question'
   for (const line of body.split('\n')) {
     const choice = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line)
     const answer = /^\s*>\s?(.*)$/.exec(line)
     const clue = /^\s*\?\s+(.*)$/.exec(line)
+    const why = /^\s*!\s+(.*)$/.exec(line)
     if (choice && part !== 'solution') {
-      choices.push({ text: choice[2].trim(), correct: choice[1] !== ' ' })
+      choices.push({ text: choice[2].trim(), correct: choice[1] !== ' ', feedback: '' })
       part = 'choices'
+    } else if (why && part === 'choices') {
+      const last = choices[choices.length - 1]
+      last.feedback = `${last.feedback} ${why[1].trim()}`.trim()
     } else if (answer) {
       solution.push(answer[1])
       part = 'solution'

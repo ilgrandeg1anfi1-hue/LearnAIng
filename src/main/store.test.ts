@@ -34,6 +34,9 @@ import {
   syncModels,
   updateModel
 } from './store'
+import { lessonApp, lessonOf, saveAppProgress } from './store'
+import type { Lesson } from '../shared/lesson'
+import { RESULTS_MAX } from '../shared/miniapp'
 import { createUltraRun, getUltraRun, interruptUltraRuns, openUltraRun, saveUltraState, setUltraStatus, setUltraUsed, ultraView } from './store'
 import { plan } from './task'
 import { freshState } from './ultra'
@@ -52,7 +55,7 @@ describe('migrations', () => {
     expect(version(db)).toBe(migrations.length)
     expect(tables(db)).toEqual([
       'chats', 'chunks', 'chunks_fts', 'chunks_fts_config', 'chunks_fts_data', 'chunks_fts_docsize', 'chunks_fts_idx',
-      'citations', 'courses', 'documents', 'exercise_answers', 'messages', 'models', 'notes', 'provider_keys', 'providers', 'search_engine', 'search_key',
+      'citations', 'courses', 'documents', 'exercise_answers', 'lesson_progress', 'messages', 'models', 'notes', 'provider_keys', 'providers', 'search_engine', 'search_key',
       'settings', 'sources', 'ultra_runs', 'units'
     ])
   })
@@ -272,6 +275,46 @@ describe('repository', () => {
     expect(listMessages(db, a.id)[1].task).toBeNull()
     deleteChat(db, a.id)
     expect(db.prepare('SELECT count(*) AS n FROM exercise_answers').get()?.n).toBe(0)
+  })
+
+  it('keeps a lesson and what the student did in its mini-apps; only mini-app steps of a lesson take it (ADR 019)', () => {
+    const a = createChat(db, 'a')
+    const lesson: Lesson = {
+      title: 'T',
+      goal: 'G',
+      level: 2,
+      missing: 0,
+      steps: [
+        { kind: 'explain', title: 'a', text: 'x' },
+        { kind: 'simulation', title: 'b', text: 'y', brief: 'z', html: '<p>sim</p>' }
+      ]
+    }
+    const plain = addMessage(db, a.id, 'assistant', 'r')
+    const r = addMessage(db, a.id, 'assistant', '# T', [], [], { lesson })
+    expect(r).toMatchObject({ lesson, progress: [] })
+    expect(lessonApp(db, r.id, 1)).toBe('<p>sim</p>')
+    expect(lessonApp(db, r.id, 0)).toBeUndefined() // not a mini-app
+    expect(saveAppProgress(db, r.id, 1, { correct: true })).toBe(true)
+    expect(saveAppProgress(db, r.id, 1, { correct: false })).toBe(true)
+    expect(saveAppProgress(db, r.id, 1, { correct: true })).toBe(true)
+    expect(saveAppProgress(db, r.id, 1, { state: '{"n":4}' })).toBe(true)
+    for (const [id, step] of [[r.id, 0], [r.id, 2], [plain.id, 1], [999, 1]]) expect(saveAppProgress(db, id, step, { correct: true })).toBe(false)
+    expect(listMessages(db, a.id).map((m) => [m.lesson, m.progress])).toEqual([
+      [null, []],
+      [lesson, [{ step: 1, state: '{"n":4}', right: 2, wrong: 1 }]]
+    ])
+    expect(lessonOf(db, r.id)).toEqual({ lesson, answers: [], progress: [{ step: 1, state: '{"n":4}', right: 2, wrong: 1 }] })
+    expect(lessonOf(db, plain.id)).toBeUndefined()
+    // Counts are capped: a looping mini-app cannot grow them forever.
+    db.prepare('UPDATE lesson_progress SET right = ?').run(RESULTS_MAX)
+    saveAppProgress(db, r.id, 1, { correct: true })
+    expect(lessonOf(db, r.id)?.progress[0].right).toBe(RESULTS_MAX)
+    // A lesson that no longer validates reads as none: its text still shows, its mini-apps are not served.
+    db.prepare(`UPDATE messages SET lesson = '{"title":"T","steps":[{"kind":"html"}]}' WHERE id = ?`).run(r.id)
+    expect(listMessages(db, a.id)[1].lesson).toBeNull()
+    expect(lessonApp(db, r.id, 1)).toBeUndefined()
+    deleteChat(db, a.id)
+    expect(db.prepare('SELECT count(*) AS n FROM lesson_progress').get()?.n).toBe(0)
   })
 
   it('rejects messages for a missing chat or with an unknown role', () => {

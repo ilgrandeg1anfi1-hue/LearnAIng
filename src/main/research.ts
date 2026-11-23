@@ -19,7 +19,8 @@ import { CLAIMS_MAX as VERIFY_CLAIMS, CONFLICTS_MAX, toEvidence, type Evidence }
 export type Mode = 'normal' | 'deep'
 export const modes: readonly Mode[] = ['normal', 'deep']
 /** `explore`: deep mode's agents at work (done/total = angles finished); `review`: the lead checks what they found. */
-export type Stage = 'plan' | 'search' | 'read' | 'extract' | 'explore' | 'review' | 'synthesize' | 'verify'
+// 'lesson' and 'apps': an interactive lesson (learn.ts), which reports through the same progress line.
+export type Stage = 'plan' | 'search' | 'read' | 'extract' | 'explore' | 'review' | 'synthesize' | 'verify' | 'lesson' | 'apps'
 export type Progress = { stage: Stage; round: number; done: number; total: number }
 export type Page = { url: string; title: string; text: string }
 /** A source of the report: [n] in the text is sources[n - 1]. `text` = what was taken from the page. */

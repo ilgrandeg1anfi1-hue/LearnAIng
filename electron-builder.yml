@@ -21,6 +21,8 @@ electronFuses:
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
   enableCookieEncryption: true
+  # The UI is served from learnaing:// (SEC-03): no page needs the old extra privileges of file://.
+  grantFileProtocolExtraPrivileges: false
 # The UI is only Italian and English: the other Chromium locales (~47 MB) only slow down the portable exe,
 # which extracts everything to %TEMP% on every start.
 electronLanguages:

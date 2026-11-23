@@ -83,13 +83,20 @@ describe('toExercise: the exercise line format', () => {
     expect(toExercise(exercise)).toEqual({
       question: String.raw`Quanto vale $\frac{1}{2} + \frac{1}{4}$?`,
       choices: [
-        { text: String.raw`$\frac{2}{6}$`, correct: false },
-        { text: String.raw`$\frac{3}{4}$`, correct: true },
-        { text: '$1$', correct: false }
+        { text: String.raw`$\frac{2}{6}$`, correct: false, feedback: '' },
+        { text: String.raw`$\frac{3}{4}$`, correct: true, feedback: '' },
+        { text: '$1$', correct: false, feedback: '' }
       ],
       hint: 'Porta le frazioni allo stesso denominatore.',
       solution: String.raw`$\frac{2}{4} + \frac{1}{4} = \frac{3}{4}$`
     })
+  })
+
+  it('keeps the "! why" lines of each option, for the feedback after a wrong answer', () => {
+    const e = toExercise('Q?\n- [ ] 2/6\n! Hai sommato numeratori e denominatori.\n! Serve lo stesso denominatore.\n- [x] 3/4\n> 3/4')
+    expect(e?.choices.map((c) => c.feedback)).toEqual(['Hai sommato numeratori e denominatori. Serve lo stesso denominatore.', ''])
+    // Before any option it is part of the question, as before.
+    expect(toExercise('! Attenzione\nQ?\n> a')?.question).toBe('! Attenzione\nQ?')
   })
 
   it('an open question needs a solution; its later lines belong to it', () => {

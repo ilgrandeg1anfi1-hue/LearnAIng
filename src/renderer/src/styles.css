@@ -2068,6 +2068,109 @@ button.destructive:hover:not(:disabled),
   font-weight: 600;
 }
 
+/* Feedback on a wrong choice: why it is wrong. */
+.exercise-why {
+  margin-top: 0.5rem;
+  color: var(--ink);
+}
+
+/* Interactive lessons (ADR 019): the steps in order, mini-apps in their sandboxed frames, the score at the end. */
+.lesson > header h3 {
+  margin: 0.125rem 0 0.25rem;
+  font-size: 1.25rem;
+}
+
+.lesson-meta,
+.lesson-kind {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.lesson-goal {
+  margin: 0;
+}
+
+.lesson-steps {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lesson-step {
+  margin: 0 0 1.25rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.lesson-step > h3 {
+  margin: 0.125rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+.lesson-step .exercise {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.lesson-toggle {
+  display: flex;
+  gap: 0.375rem;
+  margin-bottom: 0.625rem;
+}
+
+.lesson-toggle button {
+  padding: 0.2rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  font-size: 0.8125rem;
+}
+
+.lesson-toggle button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--fill);
+}
+
+.miniapp {
+  display: block;
+  width: 100%;
+  margin-top: 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--bg);
+}
+
+.lesson > .warning {
+  color: var(--warn);
+}
+
+.lesson-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--fill);
+}
+
+.lesson-score p {
+  margin: 0;
+}
+
+.lesson-score button {
+  margin-left: auto;
+  padding: 0.3rem 0.875rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
 /* Study courses (ADR 015): the list above the chat history, the course page, the bar of a topic's chat. */
 .courses {
   flex: none;

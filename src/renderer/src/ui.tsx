@@ -3,7 +3,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState, type PointerEvent } 
 import type { Citation, ExerciseAnswer } from '../../preload'
 import type { Key } from '../../shared/i18n'
 import { stripThinking } from '../../shared/reply'
-import { breakJumps, sample, segments, ticks, tickFormat, yRange, type Chart as ChartSpec, type Exercise as ExerciseSpec } from './blocks'
+import { breakJumps, sample, segments, ticks, tickFormat, yRange, type Chart as ChartSpec, type Exercise as ExerciseSpec } from '../../shared/blocks'
 import { renderMarkdown } from './markdown'
 
 export type T = (key: Key, vars?: Record<string, string>) => string
@@ -65,7 +65,24 @@ const useSafeId = () => `x${useId().replace(/[^\w-]/g, '')}`
  * the solution is saved (`onAnswer`), so the exercise reopens as it was left.
  * shortcut: one attempt, no "try again"; add it (and keep every attempt) if students ask to retry.
  */
-function Exercise({ exercise, index, saved, onAnswer, disabled, t }: { exercise: ExerciseSpec; index: number; saved?: number; onAnswer?: (block: number, choice: number) => void; disabled: boolean; t: T }) {
+export function Exercise({
+  exercise,
+  index,
+  saved,
+  onAnswer,
+  disabled,
+  t,
+  label
+}: {
+  exercise: ExerciseSpec
+  index: number
+  saved?: number
+  onAnswer?: (block: number, choice: number) => void
+  disabled: boolean
+  t: T
+  /** Heading, instead of "Exercise n" (a lesson's quiz step). */
+  label?: string
+}) {
   const [picked, setPicked] = useState<number | null>(saved !== undefined && saved >= 0 ? saved : null)
   /** The option checked, or -1 = solution shown without answering; undefined = still open. */
   const [done, setDone] = useState(saved)
@@ -79,7 +96,7 @@ function Exercise({ exercise, index, saved, onAnswer, disabled, t }: { exercise:
   const html = (text: string, inline = false) => ({ __html: renderMarkdown(text, [], '{n}', inline) })
   return (
     <section className="exercise" aria-labelledby={`${id}-title`}>
-      <h3 id={`${id}-title`}>{t('exercise.label', { n: String(index + 1) })}</h3>
+      <h3 id={`${id}-title`}>{label ?? t('exercise.label', { n: String(index + 1) })}</h3>
       <div id={`${id}-question`} className="prose" dangerouslySetInnerHTML={html(exercise.question)} />
       {exercise.choices.length > 0 && (
         <div className="choices" role="radiogroup" aria-labelledby={`${id}-question`}>
@@ -109,9 +126,15 @@ function Exercise({ exercise, index, saved, onAnswer, disabled, t }: { exercise:
         </div>
       ) : (
         done >= 0 && (
-          <p className={done === right ? 'verdict ok' : 'verdict wrong'} role="status">
-            {t(done === right ? 'exercise.correct' : 'exercise.wrong')}
-          </p>
+          <>
+            <p className={done === right ? 'verdict ok' : 'verdict wrong'} role="status">
+              {t(done === right ? 'exercise.correct' : 'exercise.wrong')}
+            </p>
+            {/* Feedback on the error: why the option picked is wrong, the misconception behind it. */}
+            {done !== right && exercise.choices[done]?.feedback && (
+              <div className="exercise-why prose" dangerouslySetInnerHTML={html(t('exercise.why', { feedback: exercise.choices[done].feedback }))} />
+            )}
+          </>
         )
       )}
       {hint && done === undefined && <div className="exercise-hint prose" dangerouslySetInnerHTML={html(exercise.hint)} />}
@@ -143,7 +166,7 @@ function bar(x: number, w: number, y0: number, y1: number) {
  * scatter and bar charts. Series take the categorical palette in fixed order (styles.css); with two or more a legend
  * names them, hovering reads values out, and the data is always available as a table.
  */
-function Chart({ chart, t }: { chart: ChartSpec; t: T }) {
+export function Chart({ chart, t }: { chart: ChartSpec; t: T }) {
   const box = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(640)
   // shortcut: slider positions are not saved (a reopened chart starts from the model's values), save them if asked for.

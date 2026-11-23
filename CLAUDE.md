@@ -28,11 +28,11 @@ Verifica di fine fase: `npm run lint && npm test && npm run test:e2e && npm run 
 Temporaneo, finché non arriva la firma digitale: in locale l'ultimo passo è `npm run dist:local`; NSIS + portable si costruiscono in CI (`release.yml`). Vedi `docs/PROGRESS.md`.
 
 ## Struttura
-- `src/main/` — main process (Node). `security.ts` contiene i controlli puri ai confini (testati). `research.ts`: pipeline delle modalità Ricerca (`normal`) e Ricerca profonda (`deep`); la Chat e il suo prompt "tutor" sono in `index.ts` (ADR 012). `study.ts`: percorsi di studio (struttura, contesto del percorso, valutazione; ADR 015). `task.ts`: motore dei compiti della modalità Automatica (intenti, profondità, web, strumenti; ADR 016). `ultra.ts`: ciclo di Conoscenza Ultra con budget, checkpoint e ripresa (ADR 018; limiti e stima in `src/shared/ultra.ts`, UI in `src/renderer/src/Ultra.tsx`).
+- `src/main/` — main process (Node). `security.ts` contiene i controlli puri ai confini (testati). `research.ts`: pipeline delle modalità Ricerca (`normal`) e Ricerca profonda (`deep`); la Chat e il suo prompt "tutor" sono in `index.ts` (ADR 012). `study.ts`: percorsi di studio (struttura, contesto del percorso, valutazione; ADR 015). `task.ts`: motore dei compiti della modalità Automatica (intenti, profondità, web, strumenti; ADR 016). `ultra.ts`: ciclo di Conoscenza Ultra con budget, checkpoint e ripresa (ADR 018; limiti e stima in `src/shared/ultra.ts`, UI in `src/renderer/src/Ultra.tsx`). `learn.ts`: lezioni interattive e mini-app (piano, generazione, CSP, bridge, protocollo `learnaing-app://`; ADR 019).
 - `e2e/` — solo test (`*.spec.ts`); `*.local.spec.ts` = prove manuali saltate senza variabili d'ambiente. Script di utilità in `scripts/`.
 - `src/preload/` — unica superficie esposta al renderer (`window.api`).
-- `src/renderer/` — React, senza Node. `App.tsx` (chat), `Course.tsx` (percorsi), `Settings.tsx`, `ui.tsx` (componenti condivisi: `Prose` con grafici ed esercizi, icone), `blocks.ts` (validazione dei blocchi ```` ```chart ````/```` ```exercise ```` e parser delle espressioni, ADR 016).
-- `src/shared/` — codice puro usato da main e renderer (i18n, router, `study.ts`, `reply.ts`).
+- `src/renderer/` — React, senza Node. `App.tsx` (chat), `Course.tsx` (percorsi), `Settings.tsx`, `ui.tsx` (componenti condivisi: `Prose` con grafici ed esercizi, icone), `Lesson.tsx` (lezioni interattive e iframe delle mini-app, ADR 019).
+- `src/shared/` — codice puro usato da main e renderer (i18n, router, `study.ts`, `reply.ts`, `blocks.ts` con la validazione dei blocchi ```` ```chart ````/```` ```exercise ```` e il parser delle espressioni (ADR 016), `lesson.ts` e `miniapp.ts` per le lezioni).
 - `docs/` — architettura, sicurezza, progresso, ADR in `docs/decisions/`.
 
 ## Regole di sicurezza (non negoziabili)

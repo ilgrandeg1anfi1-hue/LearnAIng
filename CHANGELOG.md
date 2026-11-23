@@ -3,6 +3,25 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
 ## [Non rilasciato]
+
+## [0.9.0] - 2026-11-23
+### Aggiunto
+- **Lezioni interattive** (Fase 7, ADR 019). Quando serve davvero a capire (richiesta esplicita, oppure imparare matematica o scienze), la risposta diventa una lezione: spiegazioni, esempi, grafici, quiz e fino a tre attività interattive (simulazioni, diagrammi, esercitazioni) scelte dal modello e alternate alla teoria. C'è anche l'azione "Lezione interattiva" sotto le spiegazioni.
+- **Piano JSON validato**: ogni passo è controllato come i blocchi delle risposte. Un piano non valido si richiede una volta; un'attività che non si riesce a generare lascia la sua spiegazione, con un avviso.
+- **Mini-app generate dal modello** (HTML/JS), con Chart.js locale: parametri modificabili, grafici che si aggiornano, esercizi generati e corretti in codice. Teoria e attività si mostrano e nascondono a scelta.
+- **Correzione con feedback**: un'opzione sbagliata di un quiz mostra perché è sbagliata (anche negli esercizi delle risposte, con le righe `! perché`).
+- **Persistenza**: quiz, stato delle attività (es. i cursori) e risposte giuste e sbagliate restano salvati; riaprendo la chat la lezione torna com'era.
+- **Difficoltà adattiva**: la lezione successiva ("Prossima lezione") sale di livello con almeno l'80% di risposte giuste e scende sotto il 50%; riparte dagli errori della precedente.
+
+### Sicurezza
+- Mini-app in `<iframe sandbox="allow-scripts">` senza `allow-same-origin`, servite dal protocollo `learnaing-app://` con CSP `default-src 'none'`/`connect-src 'none'` (header e `<meta>`), comunicazione solo con `postMessage` a schema fisso validato nel renderer e di nuovo nel main.
+- Tutte le richieste http(s)/ws(s) delle pagine sono cancellate a livello di sessione (l'app usa la rete solo dal main). WebRTC ammesso solo tramite un proxy inesistente: l'E2E con una mini-app ostile aveva mostrato una connessione TURN su TCP che né la CSP né il filtro vedevano.
+- SEC-03 chiuso: l'interfaccia arriva da `learnaing://app/` invece che da `file://`, con il fuse `GrantFileProtocolExtraPrivileges` spento.
+
+### Modificato
+- Migrazione 13: lezione della risposta (`messages.lesson`) e progressi delle attività (`lesson_progress`).
+- `blocks.ts` spostato in `src/shared/` (usato anche dal main per validare le lezioni).
+- Nuova dipendenza di sviluppo `chart.js` 4.6.1, impacchettata come testo nel main e servita solo alle mini-app.
 ### Corretto
 - Interrompi ferma subito anche la lettura della pagina in corso (prima il lettore continuava fino a 15 s); nessun listener lasciato sul segnale per ogni pagina letta (QA-011, QV-001).
 - Ricerca: le pagine fuori tema non diventano più fonti quando non c'è nulla di pertinente; le pagine indicate dall'utente contano sempre (QA-010).

@@ -118,6 +118,42 @@ describe('plan: context of the conversation', () => {
   })
 })
 
+describe('plan: interactive lessons (ADR 019)', () => {
+  it.each([
+    'Simula il moto di un proiettile',
+    'Fammi una simulazione del pendolo',
+    'Voglio una lezione interattiva sulle frazioni',
+    'Insegnami le derivate',
+    'Teach me the basics of chemistry',
+    'Interactive simulation of a spring'
+  ])('%s → a lesson', (q) => {
+    expect(of(q)).toMatchObject({ lesson: true, web: 'none' })
+    expect(of(q, { mode: 'chat' }).lesson).toBe(true)
+  })
+
+  it.each(['Voglio imparare la programmazione da zero', 'Che cos’è la fotosintesi?', 'Calcola la derivata di x^3', 'Un gesto simultaneo', 'Sa dissimulare bene', '2 + 3 * 4'])('%s → an answer, not a lesson', (q) => {
+    expect(of(q).lesson).toBeUndefined()
+  })
+
+  it('never with the web, a research mode or the chat documents', () => {
+    expect(of('Lezione interattiva sui prezzi delle case nel 2026')).toMatchObject({ web: 'normal' })
+    expect(of('Lezione interattiva sui prezzi delle case nel 2026').lesson).toBeUndefined()
+    expect(of('Simula un pendolo', { mode: 'normal' }).lesson).toBeUndefined()
+    expect(of('Simula un pendolo', { documents: true }).lesson).toBeUndefined()
+  })
+
+  it.each([it_, en_])('the lesson buttons start a lesson even after a web answer (%s)', (_, l) => {
+    const previous = of('Ultime notizie sulle equazioni differenziali')
+    for (const prompt of [l['study.lessonPrompt'], l['lesson.nextPrompt']]) expect(of(prompt, { followUp: true, previous })).toMatchObject({ lesson: true, web: 'none' })
+  })
+
+  it('is kept when read back; a malformed flag drops the task', () => {
+    const t = of('Simula un pendolo')
+    expect(toTask(JSON.parse(JSON.stringify(t)))).toEqual(t)
+    expect(toTask({ ...t, lesson: 'yes' })).toBeNull()
+  })
+})
+
 describe('toTask: tasks read back from the database', () => {
   it('keeps a valid task and drops anything malformed', () => {
     const t = of('Calcola 3 * (2 + x) per x = 4')

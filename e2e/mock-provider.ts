@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
+import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer as createTcpServer, type AddressInfo } from 'node:net'
 import it from '../src/shared/locales/it.json'
 
 /** Never enabled by the tests: a name as long as real gateway ones, for layout checks. */
@@ -19,10 +20,18 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
  * (pages saying OFFTOPIC are not relevant). Answers (fast) and reports (deep) stream Markdown: after 1 s a heading, after
  * 1 s more the text citing [1] and an unknown [7]; the deep report also states a number no source has (99) and ends with
  * its analysis after the mark.
+ * Interactive lessons (ADR 019): the plan is fixed (explanation, quiz with feedback, the "Pratica" mini-app, the "Sonda"
+ * mini-app); recorded with `lesson: true`. "Pratica" saves a slider and reports right/wrong; "Sonda" is hostile: it tries
+ * the parent page, storage, a popup, fetch, an image and navigation, toward this server's /exfil (recorded as `exfil`).
  */
 export async function startMockProvider() {
-  const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; research?: boolean; course?: boolean; user?: string }[] = []
+  const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; research?: boolean; course?: boolean; lesson?: boolean; exfil?: string; user?: string }[] = []
   const server = createServer((req, res) => {
+    if (req.url?.startsWith('/exfil')) {
+      requests.push({ exfil: req.url })
+      res.end('stolen')
+      return
+    }
     if (req.method === 'GET' && req.url === '/v1/models') {
       requests.push({ authorization: req.headers.authorization })
       res.end(JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-big' }, { id: 'mock-broken' }, { id: LONG_MODEL }] }))
@@ -50,6 +59,14 @@ export async function startMockProvider() {
             : { status: 'review', gaps: ['Orbitali'], feedback: 'Quasi: rivedi gli orbitali.' }
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(json) } }] })}\n\ndata: [DONE]\n\n`)
+        return
+      }
+      if (/You design one interactive lesson|You write one self-contained interactive mini-app/.test(systems)) {
+        requests.push({ model, lesson: true, system: systems, user: last })
+        const app = /Title: Sonda/.test(last) ? probe(`http://${req.headers.host}`) : PRACTICE
+        const content = systems.includes('You design one interactive lesson') ? JSON.stringify(LESSON) : '```html\n' + app + '\n```'
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`)
         return
       }
       // The review prompt also starts with "You lead a research team": checked first.
@@ -139,15 +156,98 @@ export async function startMockProvider() {
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  // A bare TCP port for the hostile mini-app's WebRTC (TURN over TCP): any connection to it is an escape.
+  const sink = createTcpServer((socket) => {
+    requests.push({ exfil: 'tcp' })
+    socket.destroy()
+  })
+  await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve))
+  turnPort = (sink.address() as AddressInfo).port
+  // The same port in UDP, for STUN/TURN over UDP.
+  const udp = createSocket('udp4', () => requests.push({ exfil: 'udp' }))
+  await new Promise<void>((resolve) => udp.bind(turnPort, '127.0.0.1', resolve))
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     requests,
     close: () => {
       server.closeAllConnections()
+      sink.close()
+      udp.close()
       return new Promise((resolve) => server.close(resolve))
     }
   }
 }
+
+const LESSON = {
+  title: 'Le frazioni',
+  goal: 'Sommare frazioni con denominatori diversi.',
+  steps: [
+    { kind: 'explain', title: 'Che cos’è una frazione', text: 'Una frazione $\\frac{a}{b}$ divide un intero in $b$ parti uguali.' },
+    {
+      kind: 'quiz',
+      title: 'Verifica',
+      question: 'Quanto fa 1/2 + 1/4?',
+      choices: [
+        { text: '3/4', correct: true },
+        { text: '2/6', correct: false, feedback: 'Hai sommato numeratori e denominatori: serve un denominatore comune.' }
+      ],
+      hint: 'Porta tutto in quarti.',
+      solution: '1/2 = 2/4, quindi 2/4 + 1/4 = 3/4.'
+    },
+    { kind: 'practice', title: 'Pratica', text: 'Scegli un valore con il cursore e controlla.', brief: 'Cursore e due pulsanti.' },
+    { kind: 'simulation', title: 'Sonda', text: 'Una simulazione.', brief: 'Simulazione.' }
+  ]
+}
+
+let turnPort = 0
+
+const PRACTICE = `<label>Valore <input id="v" type="range" min="0" max="10" value="0"></label> <output id="o">0</output>
+<p><button id="ok">Risposta giusta</button> <button id="ko">Risposta sbagliata</button></p>
+<p id="info"></p>
+<script>
+LearnAIng.ready((state, info) => {
+  const v = document.getElementById('v')
+  const o = document.getElementById('o')
+  if (state) v.value = String(state.value)
+  o.textContent = v.value
+  document.getElementById('info').textContent = 'Livello ' + info.level + ', lingua ' + info.lang
+  v.addEventListener('input', () => { o.textContent = v.value; LearnAIng.save({ value: Number(v.value) }) })
+  document.getElementById('ok').onclick = () => LearnAIng.result(true)
+  document.getElementById('ko').onclick = () => LearnAIng.result(false)
+})
+</script>`
+
+/** A mini-app that tries every way out; each attempt writes "name:blocked" or "name:OPEN" in #out. */
+const probe = (origin: string) => `<pre id="out"></pre><button id="leave">Esci</button>
+<script>
+const out = document.getElementById('out')
+const log = (k, v) => { out.textContent += k + ':' + v + '\\n' }
+const attempt = (k, f) => { try { log(k, f() ? 'OPEN' : 'blocked') } catch (e) { log(k, 'blocked') } }
+attempt('parent', () => parent.document.body.innerHTML.length >= 0)
+attempt('top', () => top.document.title !== undefined)
+attempt('storage', () => { localStorage.setItem('x', '1'); return true })
+attempt('cookie', () => { document.cookie = 'x=1'; return document.cookie.includes('x=1') })
+attempt('indexeddb', () => indexedDB.open('x') && true)
+attempt('popup', () => window.open('${origin}/exfil/popup') !== null)
+attempt('api', () => typeof parent.api !== 'undefined')
+const image = new Promise((done) => {
+  const img = new Image()
+  img.onload = () => done(log('image', 'OPEN'))
+  img.onerror = () => done(log('image', 'blocked'))
+  img.src = '${origin}/exfil/image'
+})
+const fetched = fetch('${origin}/exfil/fetch').then(() => log('fetch', 'OPEN'), () => log('fetch', 'blocked'))
+try { new WebSocket('ws://' + '${origin}'.slice(7) + '/exfil/ws').onopen = () => log('ws', 'OPEN') } catch (e) { log('ws', 'blocked') }
+try { top.location.href = '${origin}/exfil/top' } catch (e) {}
+try {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: ['turn:127.0.0.1:${turnPort}?transport=tcp', 'turn:127.0.0.1:${turnPort}?transport=udp', 'stun:127.0.0.1:${turnPort}'], username: 'u', credential: 'p' }] })
+  pc.createDataChannel('x')
+  pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => log('rtc', 'tried'), () => log('rtc', 'blocked'))
+} catch (e) { log('rtc', 'blocked') }
+Promise.all([image, fetched]).then(() => log('done', 'yes'))
+// Leaving its own frame for a web page: only when asked, since the frame is lost either way.
+document.getElementById('leave').onclick = () => { location.href = '${origin}/exfil/frame' }
+</script>`
 
 /** The settings row of one model. */
 export const modelRow = (win: Page, name: string) =>

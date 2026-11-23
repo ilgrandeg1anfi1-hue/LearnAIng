@@ -35,6 +35,8 @@ export type Task = {
   simple: boolean
   /** Chosen by the app (mode Automatico), not by the user. */
   auto: boolean
+  /** An interactive lesson (learn.ts, ADR 019) instead of a chat answer: asked for, or learning a math or science topic. */
+  lesson?: boolean
   /** The web was wanted but not used: no engine configured, or the search found nothing usable. */
   fallback?: (typeof fallbacks)[number]
 }
@@ -97,7 +99,10 @@ const SIMPLE = words(`semplic|parole semplici|come se avessi|a un bambino|per un
 const BRIEF = words(`in breve|brevemente|in una (?:frase|riga)|in poche parole|sintetic|solo il risultato|solo la risposta|risposta breve|sì o no|briefly|in short|in one sentence|in a few words|tl;?dr|just the answer|short answer|yes or no`)
 const THOROUGH = words(`approfond|dettagl|in modo completo|esaustiv|tutto su|in depth|in-depth|go deeper|more detail|detailed|thorough|comprehensive|everything about|exhaustive|deep dive`)
 /** Follow-ups that work on the last answer (the study actions among them): they never start a new web search. */
-const ACTION = words(`approfondisci|semplific|rispieg|esempi|eserciz|grafic|continua|prosegui|riassun|ripass|go deeper|simplif|example|exercise|chart|graph|continue|keep going|summar|review|explain again`)
+const ACTION = words(`lezione|lesson|interattiv|interactive|approfondisci|semplific|rispieg|esempi|eserciz|grafic|continua|prosegui|riassun|ripass|go deeper|simplif|example|exercise|chart|graph|continue|keep going|summar|review|explain again`)
+const INTERACTIVE = words(
+  `interattiv|simula(?:zion[ei]|tor[ei]|re|mi)?${END}|laboratorio virtuale|fammi (?:provare|sperimentare)|prossima lezione|interactive|simulat(?:e|ion|ions|or)${END}|hands-on|playground|let me (?:try|experiment)|next lesson`
+)
 const ARITHMETIC = /^[\d\s+\-*/^().,=?×÷%:]+$/
 
 /** Subjects a short follow-up keeps from the answer before it. */
@@ -146,6 +151,13 @@ export function plan(question: string, c: TaskContext): Task {
   }
 
   const reasoned = depth !== 'quick' && found.some((i) => i === 'math' || i === 'science' || i === 'guide')
+  // A lesson is model-only, like a chat answer: never with the web, nor in a chat whose documents are its sources.
+  const lesson =
+    (c.mode === 'auto' || c.mode === 'chat') &&
+    web === 'none' &&
+    !c.documents &&
+    !arithmetic &&
+    (INTERACTIVE.test(q) || (found.includes('learn') && (found.includes('math') || found.includes('science'))))
   return {
     intents: found,
     depth,
@@ -156,7 +168,8 @@ export function plan(question: string, c: TaskContext): Task {
     exercises: DETECT.exercise.test(q) ? 'yes' : found.includes('learn') ? 'maybe' : 'no',
     simple: SIMPLE.test(q),
     auto: c.mode === 'auto',
-    ...(fallback && { fallback })
+    ...(fallback && { fallback }),
+    ...(lesson && { lesson })
   }
 }
 
@@ -172,7 +185,8 @@ export function toTask(v: unknown): Task | null {
     uses.includes(t.chart as Use) &&
     uses.includes(t.exercises as Use) &&
     [t.steps, t.verify, t.simple, t.auto].every((b) => typeof b === 'boolean') &&
-    (t.fallback === undefined || fallbacks.includes(t.fallback as Task['fallback'] & string))
+    (t.fallback === undefined || fallbacks.includes(t.fallback as Task['fallback'] & string)) &&
+    (t.lesson === undefined || typeof t.lesson === 'boolean')
   if (!ok) return null
   const task: Task = {
     intents: t.intents as Intent[],
@@ -186,6 +200,7 @@ export function toTask(v: unknown): Task | null {
     auto: t.auto as boolean
   }
   if (t.fallback) task.fallback = t.fallback as Task['fallback']
+  if (t.lesson) task.lesson = true
   return task
 }
 
@@ -213,7 +228,7 @@ const CHART_WHEN: Record<Exclude<Use, 'no'>, string> = {
   yes: 'The user asked for a chart: include one.',
   maybe: 'Add a chart only if a function or a data trend is central and a picture makes it clearer; otherwise none.'
 }
-const CHART_FORMAT = [
+export const CHART_FORMAT = [
   'Charts: a fenced block ```chart with one JSON object and nothing else, in one of these shapes:',
   '{"type":"function","title":"…","x":"x","y":"y","domain":[-5,5],"functions":[{"expr":"x^2 - 1","label":"f(x)"}]} — expr uses x, numbers, + - * / ^, parentheses, sin cos tan asin acos atan exp ln log sqrt abs, pi, e; add "params":[{"name":"a","min":0,"max":5,"value":1}] (at most 3) only when moving a parameter with a slider helps understanding;',
   '{"type":"line" or "scatter","title":"…","x":"…","y":"…","series":[{"label":"…","points":[[x,y],…]}]};',

@@ -5,6 +5,9 @@ import type { Discovered, Kind } from './providers'
 import type { Source } from './research'
 import type { SearchKind } from './search'
 import { toTask, type Task } from './task'
+import { toLesson } from './learn'
+import type { Lesson } from '../shared/lesson'
+import { RESULTS_MAX, type AppProgress } from '../shared/miniapp'
 import { parseEvidence, type Evidence } from './verify'
 import type { Unit, UnitStatus } from '../shared/study'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
@@ -19,14 +22,19 @@ export type Citation = Excerpt & { n: number }
 /**
  * How an answer was made, shown under it: `model` = the model(s) that wrote it; `fallback_from` = Automatic's first choice
  * when it failed and another model answered; `truncated` = cut off at the token limit; `task` = what the task engine chose
- * for it (task.ts; null before 0.6); `evidence` = the checked claims of a research answer (verify.ts; null elsewhere).
- * Null/false on user messages.
+ * for it (task.ts; null before 0.6); `evidence` = the checked claims of a research answer (verify.ts; null elsewhere);
+ * `lesson` = an interactive lesson (learn.ts, ADR 019; null for other answers). Null/false on user messages.
  */
-export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean; task: Task | null; evidence: Evidence | null }
+export type Reply = { model: string | null; fallback_from: string | null; truncated: boolean; task: Task | null; evidence: Evidence | null; lesson?: Lesson | null }
 /** The student's answer to the exercise block number `block` of an answer: the option picked, or -1 = solution shown. */
 export type ExerciseAnswer = { block: number; choice: number }
-/** `sources`: the web pages a research report was written from, [n] = sources[n - 1]; empty for chat answers. */
-export type Message = Reply & {
+/**
+ * `sources`: the web pages a research report was written from, [n] = sources[n - 1]; empty for chat answers.
+ * `progress`: what the student did in the lesson's mini-apps (saved state, right and wrong checks), by step.
+ */
+export type Message = Omit<Reply, 'lesson'> & {
+  lesson: Lesson | null
+  progress: AppProgress[]
   id: number
   chat_id: number
   role: Role
@@ -228,7 +236,18 @@ export const migrations = [
      created_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
    );
-   CREATE INDEX ultra_runs_by_chat ON ultra_runs(chat_id, id);`
+   CREATE INDEX ultra_runs_by_chat ON ultra_runs(chat_id, id);`,
+  // 13: interactive lessons (ADR 019): the lesson of an answer (JSON, learn.ts), and per mini-app step what the student
+  // did in it. A lesson's quiz answers go to exercise_answers, with the step number as the block.
+  `ALTER TABLE messages ADD COLUMN lesson TEXT;
+   CREATE TABLE lesson_progress (
+     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+     step INTEGER NOT NULL,
+     state TEXT,
+     right INTEGER NOT NULL DEFAULT 0,
+     wrong INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (message_id, step)
+   );`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -335,18 +354,38 @@ export function listMessages(db: DatabaseSync, chatId: number): Message[] {
   const answers = db
     .prepare('SELECT a.* FROM exercise_answers a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? ORDER BY a.message_id, a.block')
     .all(chatId) as (ExerciseAnswer & { message_id: number })[]
+  const progress = db
+    .prepare('SELECT p.* FROM lesson_progress p JOIN messages m ON m.id = p.message_id WHERE m.chat_id = ? ORDER BY p.message_id, p.step')
+    .all(chatId) as (AppProgress & { message_id: number })[]
   return messages.map((m) => ({
     ...m,
     truncated: Boolean(m.truncated),
     task: parseTask(m.task),
     evidence: parseEvidence(m.evidence),
+    lesson: parseLesson(m.lesson),
+    progress: progress.filter((p) => p.message_id === m.id).map(({ step, state, right, wrong }) => ({ step, state, right, wrong })),
     citations: citations.filter((c) => c.message_id === m.id).map(({ n, document, page, text }) => ({ n, document, page, text })),
     sources: sources.filter((s) => s.message_id === m.id).map(({ n, url, title, text }) => ({ n, url, title, text })),
     answers: answers.filter((a) => a.message_id === m.id).map(({ block, choice }) => ({ block, choice }))
   }))
 }
 
-type Row = Omit<Message, 'citations' | 'sources' | 'truncated' | 'task' | 'evidence' | 'answers'> & { truncated: number; task: string | null; evidence: string | null }
+type Row = Omit<Message, 'citations' | 'sources' | 'truncated' | 'task' | 'evidence' | 'answers' | 'lesson' | 'progress'> & {
+  truncated: number
+  task: string | null
+  evidence: string | null
+  lesson: string | null
+}
+
+/** The saved lesson of an answer; one that does not parse or validate reads as none (the answer's text still shows). */
+function parseLesson(json: string | null): Lesson | null {
+  if (!json) return null
+  try {
+    return toLesson(JSON.parse(json))
+  } catch {
+    return null
+  }
+}
 
 /** The saved task of an answer; one that does not parse or validate reads as none. */
 function parseTask(json: string | null): Task | null {
@@ -371,7 +410,7 @@ export function addMessage(
   const now = Date.now()
   return transaction(db, () => {
     const message = db
-      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated, task, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
+      .prepare('INSERT INTO messages (chat_id, role, content, created_at, model, fallback_from, truncated, task, evidence, lesson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *')
       .get(
         chatId,
         role,
@@ -381,14 +420,25 @@ export function addMessage(
         reply.fallback_from ?? null,
         Number(reply.truncated ?? false),
         reply.task ? JSON.stringify(reply.task) : null,
-        reply.evidence ? JSON.stringify(reply.evidence) : null
+        reply.evidence ? JSON.stringify(reply.evidence) : null,
+        reply.lesson ? JSON.stringify(reply.lesson) : null
       ) as Row
     const insert = db.prepare('INSERT INTO citations (message_id, n, document, page, text) VALUES (?, ?, ?, ?, ?)')
     for (const c of citations) insert.run(message.id, c.n, c.document, c.page, c.text)
     const source = db.prepare('INSERT INTO sources (message_id, n, url, title, text) VALUES (?, ?, ?, ?, ?)')
     for (const s of sources) source.run(message.id, s.n, s.url, s.title, s.text)
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chatId)
-    return { ...message, truncated: Boolean(message.truncated), task: parseTask(message.task), evidence: parseEvidence(message.evidence), citations, sources, answers: [] }
+    return {
+      ...message,
+      truncated: Boolean(message.truncated),
+      task: parseTask(message.task),
+      evidence: parseEvidence(message.evidence),
+      lesson: parseLesson(message.lesson),
+      citations,
+      sources,
+      answers: [],
+      progress: []
+    }
   })
 }
 
@@ -401,6 +451,35 @@ export function setExerciseAnswer(db: DatabaseSync, messageId: number, block: nu
     )
     .run(block, choice, messageId)
   return Number(changes) > 0
+}
+
+/** The saved lesson of an answer and what the student did in it, or undefined if the message has no lesson. */
+export function lessonOf(db: DatabaseSync, id: number): { lesson: Lesson; answers: ExerciseAnswer[]; progress: AppProgress[] } | undefined {
+  const row = db.prepare("SELECT lesson FROM messages WHERE id = ? AND role = 'assistant'").get(id) as { lesson: string | null } | undefined
+  const lesson = parseLesson(row?.lesson ?? null)
+  if (!lesson) return undefined
+  const answers = db.prepare('SELECT block, choice FROM exercise_answers WHERE message_id = ? ORDER BY block').all(id) as ExerciseAnswer[]
+  const progress = db.prepare('SELECT step, state, right, wrong FROM lesson_progress WHERE message_id = ? ORDER BY step').all(id) as AppProgress[]
+  return { lesson, answers, progress }
+}
+
+/** The HTML of the mini-app at step `step` of the lesson saved with message `id` (for the learnaing-app:// protocol), or undefined. */
+export function lessonApp(db: DatabaseSync, id: number, step: number): string | undefined {
+  const s = lessonOf(db, id)?.lesson.steps[step]
+  return s && 'html' in s ? s.html : undefined
+}
+
+/**
+ * What a mini-app reported (already validated, src/shared/miniapp.ts): its state to restore, or one check right or
+ * wrong (counts capped). Only for a mini-app step of a saved lesson; false otherwise.
+ */
+export function saveAppProgress(db: DatabaseSync, id: number, step: number, report: { state: string } | { correct: boolean }): boolean {
+  if (lessonApp(db, id, step) === undefined) return false
+  db.prepare('INSERT INTO lesson_progress (message_id, step) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, step)
+  if ('state' in report) db.prepare('UPDATE lesson_progress SET state = ? WHERE message_id = ? AND step = ?').run(report.state, id, step)
+  else if (report.correct) db.prepare('UPDATE lesson_progress SET right = min(right + 1, ?) WHERE message_id = ? AND step = ?').run(RESULTS_MAX, id, step)
+  else db.prepare('UPDATE lesson_progress SET wrong = min(wrong + 1, ?) WHERE message_id = ? AND step = ?').run(RESULTS_MAX, id, step)
+  return true
 }
 
 const DOCUMENT_COLUMNS = 'd.*, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunks'

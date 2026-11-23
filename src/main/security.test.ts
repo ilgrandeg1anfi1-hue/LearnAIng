@@ -18,23 +18,57 @@ import {
   keyAllowed,
   needsConfirmation,
   portableLauncherDir,
-  redactKey
+  redactKey,
+  rendererFile
 } from './security'
 
-const prod = 'file:///C:/app/resources/app.asar/out/renderer/index.html'
+const prod = 'learnaing://app/index.html'
+const file = 'file:///C:/app/resources/app.asar/out/renderer/index.html'
 
 describe('isTrustedSender', () => {
-  it('accepts the renderer page, ignoring hash/query', () => {
+  it('accepts the renderer page, ignoring path, hash and query', () => {
     expect(isTrustedSender(prod + '#/chat', prod)).toBe(true)
+    expect(isTrustedSender('learnaing://app/other.html?x', prod)).toBe(true)
+    expect(isTrustedSender(file + '#/chat', file)).toBe(true)
     expect(isTrustedSender('http://localhost:5173/x', 'http://localhost:5173/')).toBe(true)
   })
-  it('rejects other files, origins, protocols and garbage', () => {
-    expect(isTrustedSender('file:///C:/evil/index.html', prod)).toBe(false)
+  it('rejects other hosts, files, origins, protocols and garbage', () => {
+    expect(isTrustedSender('learnaing://evil/index.html', prod)).toBe(false)
+    expect(isTrustedSender('learnaing:///index.html', 'learnaing:///x')).toBe(false) // no host at all
+    expect(isTrustedSender('file:///C:/evil/index.html', file)).toBe(false)
+    expect(isTrustedSender(file, prod)).toBe(false)
     expect(isTrustedSender('http://localhost:5174/', 'http://localhost:5173/')).toBe(false)
     expect(isTrustedSender('https://example.com/', prod)).toBe(false)
-    expect(isTrustedSender('learnaing-app://lesson/1', prod)).toBe(false)
+    expect(isTrustedSender('learnaing-app://lesson/1/1', prod)).toBe(false)
+    expect(isTrustedSender('learnaing-app://app/index.html', prod)).toBe(false)
     expect(isTrustedSender(undefined, prod)).toBe(false)
     expect(isTrustedSender('not a url', prod)).toBe(false)
+  })
+})
+
+describe('rendererFile: the UI files behind learnaing://app (SEC-03)', () => {
+  const root = resolve('/app/out/renderer')
+  it('maps paths inside the build folder', () => {
+    expect(rendererFile(root, 'learnaing://app/')).toBe(join(root, 'index.html'))
+    expect(rendererFile(root, 'learnaing://app/index.html#/x')).toBe(join(root, 'index.html'))
+    expect(rendererFile(root, 'learnaing://app/assets/index-a1.js?v=1')).toBe(join(root, 'assets', 'index-a1.js'))
+    expect(rendererFile(root, 'learnaing://app/fonts/Inter%20Var.woff2')).toBe(join(root, 'fonts', 'Inter Var.woff2'))
+  })
+  it('dot segments are resolved by the URL parser first, so they stay inside', () => {
+    for (const url of ['learnaing://app/../main/index.js', 'learnaing://app/%2e%2e/main/index.js']) expect(rendererFile(root, url)).toBe(join(root, 'main', 'index.js'))
+    expect(rendererFile(root, 'learnaing://app/C:%5cWindows%5cwin.ini')?.startsWith(root)).toBe(true)
+  })
+  it.each([
+    'learnaing://app/..%2f..%2fmain%2findex.js',
+    'learnaing://app/..%5c..%5cmain%5cindex.js',
+    'learnaing://app/%00x',
+    'learnaing://app/%E0%A4%A',
+    'learnaing://other/index.html',
+    'learnaing-app://app/index.html',
+    'file:///C:/Windows/win.ini',
+    'not a url'
+  ])('refuses %s', (url) => {
+    expect(rendererFile(root, url)).toBeNull()
   })
 })
 
