@@ -3,6 +3,12 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
 ## [Non rilasciato]
+### Corretto
+- Interrompi ferma subito anche la lettura della pagina in corso (prima il lettore continuava fino a 15 s); nessun listener lasciato sul segnale per ogni pagina letta (QA-011, QV-001).
+- Ricerca: le pagine fuori tema non diventano più fonti quando non c'è nulla di pertinente; le pagine indicate dall'utente contano sempre (QA-010).
+- Ricerca profonda: un errore del modello su una pagina o nella revisione non fa più fallire l'intera ricerca.
+- Conoscenza Ultra: un errore del modello in tutte le estrazioni lascia la run riprendibile con l'errore vero, invece di chiuderla come "nessuna fonte".
+- Un indirizzo di fonte non valido nel database non smonta più la vista della chat (QA-016).
 
 ## [0.8.0] - 2026-11-22
 ### Aggiunto

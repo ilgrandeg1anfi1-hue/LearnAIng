@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import http, { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import https from 'node:https'
 import type { AddressInfo } from 'node:net'
@@ -209,6 +210,41 @@ describe('runReadable', () => {
     const e = await readableFailure("throw new Error('boom')")
     expect(e).toBeInstanceOf(WebError)
     expect((e as WebError).code).toBe('heavy')
+  })
+
+  // QA-011: Stop must end the reader at once, not after its timeout.
+  it('stops a reader on abort: rejects with the reason and terminates the worker before the timeout', async () => {
+    const worker = new Worker('while (true) {}', { eval: true })
+    const terminate = vi.spyOn(worker, 'terminate')
+    const controller = new AbortController()
+    const start = Date.now()
+    const pending = runReadable(worker, 10_000, controller.signal).catch((err: unknown) => err)
+    setTimeout(() => controller.abort(new Error('stopped')), 50)
+    const e = await pending
+    expect((e as Error).message).toBe('stopped')
+    expect(terminate).toHaveBeenCalled()
+    expect(Date.now() - start).toBeLessThan(5_000)
+  })
+
+  it('an already aborted signal never starts waiting on the reader', async () => {
+    const worker = new Worker('while (true) {}', { eval: true })
+    const terminate = vi.spyOn(worker, 'terminate')
+    const e = await runReadable(worker, 10_000, AbortSignal.abort(new Error('gone'))).catch((err: unknown) => err)
+    expect((e as Error).message).toBe('gone')
+    expect(terminate).toHaveBeenCalled()
+  })
+
+  // QV-001: one long research reads many pages on one signal; each read must take its abort listener away when it ends.
+  it('leaves no abort listener on the signal after a result, a failure or an abort', async () => {
+    const signal = new AbortController().signal
+    await runReadable(new Worker(`require('node:worker_threads').parentPort.postMessage({ title: 'T', text: 'ok' })`, { eval: true }), 5000, signal)
+    await runReadable(new Worker("throw new Error('boom')", { eval: true }), 5000, signal).catch(() => {})
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+    const controller = new AbortController()
+    const pending = runReadable(new Worker('while (true) {}', { eval: true }), 10_000, controller.signal).catch(() => {})
+    controller.abort()
+    await pending
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
   })
 })
 

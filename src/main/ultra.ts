@@ -354,6 +354,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
 
     show(w, 'extract')
     let skipped: StopReason | undefined
+    let extractError: unknown
     const extracted = await pool(pages, pages.length, (page) =>
       extractSlot(async () => {
         const r = reserve(w)
@@ -366,9 +367,12 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
         try {
           const facts = await askJson(json(OUT.extract), 'extract', extractMessages(w.topic, page), toFacts)
           return { page, facts: facts ?? [page.text.slice(0, FALLBACK_CHARS)] }
-        } catch {
+        } catch (e) {
           // One page lost (budget reached in parallel, a model error) must not cost the iteration; Stop still stops.
           deps.signal.throwIfAborted()
+          const stop = stopOf(e)
+          if (stop) skipped ??= stop.reason
+          else extractError ??= e
           return undefined
         }
       })
@@ -381,6 +385,8 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     }
     if (!w.sources.length) {
       if (skipped) throw new BudgetStop(skipped)
+      // A model outage is not "no sources": the run stays resumable (index.ts) with the model's error.
+      if (extractError) throw extractError
       if (!found && searchError) throw searchError
       throw new ResearchError(found ? 'noSources' : 'noResults')
     }

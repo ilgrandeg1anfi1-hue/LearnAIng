@@ -148,6 +148,18 @@ describe('research pipeline (normal: fast)', () => {
     expect(f.read).toEqual(['https://a.example/dati', 'https://f.example/dati'])
   })
 
+  // QA-010: off-topic pages used to become the sources when nothing on the topic was found.
+  it('only off-topic pages: no sources, never an answer written from them; a page the user linked always counts', async () => {
+    const f = fake({ synthesize: () => 'Ok [1].' })
+    await expect(research('bombi freddo', 'normal', { ...f.deps, search: async () => [{ url: 'https://c.example/off', title: 'Off', snippet: '' }] })).rejects.toMatchObject({
+      code: 'noSources'
+    })
+    expect(f.calls).toEqual([])
+    const linked = fake({ synthesize: () => 'Ok [1].' })
+    const { sources } = await research('Riassumi https://user.example/given per favore', 'normal', { ...linked.deps, search: async () => [] })
+    expect(sources.map((s) => s.url)).toEqual(['https://user.example/given'])
+  })
+
   it('flags numbers the cited sources do not contain', async () => {
     const f = fake({ synthesize: () => 'Impollinano il 75% [1], cioè 9999 colture [1].' })
     const { unchecked } = await research('api impollinazione', 'normal', f.deps)
@@ -267,6 +279,38 @@ describe('research pipeline (deep: agents per angle, review, second wave)', () =
     }
     await expect(research('api', 'normal', f.deps)).rejects.toBe(down)
     await expect(research('api', 'deep', f.deps)).rejects.toBe(down)
+  })
+
+  it('a model error on one page drops that page, not the whole research; on every page it is passed on', async () => {
+    const down = new Error('model down')
+    // Every try on the bumblebee page fails (all candidates of the asker gave up): the other pages still make the report.
+    const f = fake({
+      extract: (c) => {
+        if (c.messages[1].content.includes('b.example')) throw down
+        return undefined as unknown as string
+      }
+    })
+    const { sources } = await research('Perché calano gli impollinatori?', 'deep', f.deps)
+    expect(sources.map((s) => s.url)).not.toContain('https://b.example/bombi')
+    expect(sources.map((s) => s.url)).toContain('https://a.example/api')
+    const all = fake({
+      extract: () => {
+        throw down
+      }
+    })
+    await expect(research('Perché calano gli impollinatori?', 'deep', all.deps)).rejects.toBe(down)
+  })
+
+  it('a model error in the review skips the second wave, the report is still written', async () => {
+    const f = fake({
+      review: () => {
+        throw new Error('planner down')
+      }
+    })
+    const { answer } = await research('Perché calano gli impollinatori?', 'deep', f.deps)
+    expect(answer).toContain('## Risposta')
+    expect(f.searched).not.toContain('lacune api')
+    expect(f.stages()).toEqual(['plan', 'explore', 'review', 'synthesize', 'verify'])
   })
 
   it('stops at once when cancelled', async () => {

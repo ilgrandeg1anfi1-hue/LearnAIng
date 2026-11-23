@@ -602,7 +602,20 @@ function nothingFound(found: number, searchError: unknown): never {
 
 async function normal(question: string, deps: Deps, history: ChatMessage[], guide: string): Promise<Report & { sources: Source[] }> {
   const { queries: maxQueries, pages: maxPages } = MODES.normal
-  const reader = new Reader(deps, PER_HOST.normal)
+  const linked = userUrls(question)
+  /** Pages the user linked, by the address they were read from (after redirects). */
+  const given = new Set<string>()
+  const reader = new Reader(
+    {
+      ...deps,
+      read: async (url) => {
+        const page = await deps.read(url)
+        if (linked.includes(url)) given.add(page.url)
+        return page
+      }
+    },
+    PER_HOST.normal
+  )
   let searchError: unknown
   let topic = question
   let queries = [question.slice(0, QUERY_MAX)]
@@ -618,12 +631,14 @@ async function normal(question: string, deps: Deps, history: ChatMessage[], guid
     queries = plan?.queries.length ? plan.queries : [topic.slice(0, QUERY_MAX)]
   }
   deps.progress({ stage: 'search', round: 0, done: 0, total: queries.length })
-  const results = [...userUrls(question).map((url) => ({ url, title: '' })), ...(await reader.search(queries, (e) => (searchError ??= e)))]
+  const results = [...linked.map((url) => ({ url, title: '' })), ...(await reader.search(queries, (e) => (searchError ??= e)))]
   let read = 0
   const pages = await reader.read(results, maxPages, () => deps.progress({ stage: 'read', round: 0, done: read++, total: maxPages }))
-  // Off-topic pages stay out of the sources, unless nothing else is left.
-  const relevant = pages.filter((p) => onTopic(p.text, topic))
-  const used = relevant.length ? relevant : pages
+  // Off-topic pages never become sources (QA-010): only off-topic pages found = no sources. On topic = sharing a stem
+  // with the question or the searches that found it (a follow-up like "E poi?" says little by itself). A page the user
+  // linked always counts: its words need not be the question's.
+  const about = [topic, ...queries].join('\n')
+  const used = pages.filter((p) => given.has(p.url) || onTopic(p.text, about))
   const sources = used.map((page, i) => ({ n: i + 1, url: page.url, title: page.title, text: passages(page.text, topic) }))
   if (!sources.length) nothingFound(results.length, searchError)
 
@@ -640,6 +655,8 @@ async function deep(question: string, deps: Deps, history: ChatMessage[], guide:
   const reader = new Reader(deps, PER_HOST.deep)
   const extractSlot = limiter(EXTRACT_PARALLEL)
   let searchError: unknown
+  /** A model error on one page: that page is dropped; passed on only if no page could be used. */
+  let extractError: unknown
   let found = 0
 
   // 1. The lead plans the angles. A model that cannot plan still gets the question searched as it is, by one agent.
@@ -657,7 +674,15 @@ async function deep(question: string, deps: Deps, history: ChatMessage[], guide:
     found += results.length
     const read = await reader.read(results, pages, () => {})
     return pool(read, read.length, async (page) => {
-      const facts = await extractSlot(() => askJson(deps, 'extract', extractMessages(topic, page, focus), toFacts))
+      let facts
+      try {
+        facts = await extractSlot(() => askJson(deps, 'extract', extractMessages(topic, page, focus), toFacts))
+      } catch (e) {
+        // One page lost to a model error (every candidate failed, a stuck request) must not cost the research; Stop still stops.
+        deps.signal.throwIfAborted()
+        extractError ??= e
+        return { page, facts: [] }
+      }
       // A model that cannot answer in shape still leaves the page's opening as evidence; "not relevant" drops it.
       return { page, facts: facts ?? [page.text.slice(0, FALLBACK_CHARS)] }
     })
@@ -690,11 +715,16 @@ async function deep(question: string, deps: Deps, history: ChatMessage[], guide:
     0,
     angles.map((a, i) => ({ focus: a.focus, queries: a.queries, pages: pagesPerAngle + (i === 0 ? linked.length : 0), extra: i === 0 ? linked : [] }))
   )
+  if (!sources.length && extractError) throw extractError
   if (!sources.length) nothingFound(found, searchError)
 
   // 3. The lead reviews the merged claims: gaps to fill, claims to check, contradictions to report.
   deps.progress({ stage: 'review', round: 0, done: 0, total: 1 })
-  const review = await askJson(deps, 'plan', reviewMessages(topic, angles, mergeClaims(sources)), (v) => toReview(v, followUps))
+  // Optional step: a model error here costs the second wave, not the first wave's work. Stop still stops.
+  const review = await askJson(deps, 'plan', reviewMessages(topic, angles, mergeClaims(sources)), (v) => toReview(v, followUps)).catch(() => {
+    deps.signal.throwIfAborted()
+    return undefined
+  })
 
   // 4. Second wave on what the review asked for (checks first: a doubtful number matters more than one more detail).
   const jobs = [...(review?.checks ?? []).map((q) => ({ focus: `Check: ${q}`, q })), ...(review?.gaps ?? []).map((q) => ({ focus: q, q }))]

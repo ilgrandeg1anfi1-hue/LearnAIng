@@ -324,9 +324,8 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
 /** Downloads a page and extracts its main text (web.ts). */
 async function readPage(url: string, signal: AbortSignal): Promise<Page> {
   const page = await fetchPage(url, { signal, allowed: pageAllowed })
-  // Stop must not wait for the reader (up to READABLE_TIMEOUT_MS): its worker ends on its own timer.
-  const stopped = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
-  return { url: page.url, ...(await Promise.race([readable(page), stopped])) }
+  // Stop ends the reader's worker at once (web.ts), rather than waiting up to READABLE_TIMEOUT_MS.
+  return { url: page.url, ...(await readable(page, signal)) }
 }
 
 /**

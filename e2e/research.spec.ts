@@ -1,6 +1,8 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import it from '../src/shared/locales/it.json'
 import { translate } from '../src/shared/i18n'
 import { lowContrast } from './contrast'
@@ -222,9 +224,15 @@ test('web research: progress, report with checked citations, sources saved with 
 
   // Saved: still there after a restart, with its sources.
   await app.close()
+  // QA-016: a damaged source address in the database (edited, migrated) must not take the view down.
+  const db = new DatabaseSync(join(dir, 'learnaing.db'))
+  db.prepare("UPDATE sources SET url = 'non è un indirizzo' WHERE n = 2 AND message_id = (SELECT MIN(message_id) FROM sources)").run()
+  db.close()
   ;({ app, win } = await launch(dir))
   await win.getByRole('button', { name: 'Perché le api sono importanti?' }).click()
   await expect(win.locator('.message.assistant details.sources summary').first()).toHaveText(translate('it', 'research.sources', { count: '2' }))
+  await win.locator('.message.assistant details.sources summary').first().click()
+  await expect(win.locator('.message.assistant details.sources').first().getByRole('link')).toHaveText(['Le api', 'I bombi'])
   await expect(win.locator('.message.assistant').first().locator('.evidence-summary')).toContainText(translate('it', 'verify.summary', { verified: '1', total: '2' })) // the check is saved too
   await app.close()
 })

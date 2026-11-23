@@ -1057,7 +1057,8 @@ function Sources({ sources, label }: { sources: Source[]; label: string }) {
             <a href={s.url} target="_blank" rel="noreferrer">
               {s.title}
             </a>
-            <span className="host">{new URL(s.url).hostname}</span>
+            {/* A damaged address in the database must not take the whole view down. */}
+            <span className="host">{URL.canParse(s.url) ? new URL(s.url).hostname : ''}</span>
           </li>
         ))}
       </ol>

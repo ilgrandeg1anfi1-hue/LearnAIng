@@ -237,6 +237,17 @@ Fatta da un agente Haiku sul working tree (non ancora committato: 26 file modifi
 - **Verifica:** `npm run lint` verde; `npm test` 305 passati; `npm run test:e2e` 18 passati, 3 saltati (nuovo `e2e/courses.spec.ts`, contrasto delle nuove viste in `e2e/theme.spec.ts`); `npm run dist:local` verde.
 - **Limiti:** valutazione affidata al modello, sugli ultimi scambi della chat; il contesto del percorso arriva solo alla modalità Chat (Ricerca e Ricerca profonda in un argomento usano solo la cronologia); niente ripetizione dilazionata, riordino o esportazione dei percorsi (scartati in ADR 015); non provato dal vivo con un modello reale (servizi esterni instabili, vedi blocco 3).
 
+## Correzioni dai report QA (2026-11-23, branch `fase6`)
+Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_REPORT_2026-11-22.md`, `QA_VERIFICA_2026-11-22.md`.
+- **QA-011 + QV-001**: `runReadable(worker, timeout, signal)` (`web.ts`) termina il worker all'abort e toglie il listener alla fine; `readPage` (`index.ts`) non usa più `Promise.race`.
+- **QA-010**: Ricerca senza pagine pertinenti → `noSources` (Automatica ripiega sulla chat con l'avviso esistente). Pertinenza su domanda + query cercate (le domande di seguito senza riscrittura, es. «E poi?», restano coperte); le pagine indicate dall'utente contano sempre, anche dopo un redirect.
+- **Ricerca profonda** (trovato in analisi): un errore del modello nell'estrazione di una pagina o nella revisione faceva fallire tutta la ricerca. Ora la pagina si scarta (l'errore passa solo se nessuna pagina è usabile) e la revisione fallita salta il secondo giro.
+- **Conoscenza Ultra** (trovato in analisi): se tutte le estrazioni della prima iterazione fallivano per errore del modello, la run diventava `failed` con "nessuna fonte" (non riprendibile, spesa persa). Ora passa l'errore vero → `interrupted`, riprendibile; un budget finito durante le estrazioni dà il motivo di budget.
+- **QA-016**: `Sources` (`App.tsx`) usa `URL.canParse` prima di `new URL`.
+- **Test di regressione**: `web.test.ts` (abort, segnale già abortito, listener), `research.test.ts` (solo pagine fuori tema, pagina dell'utente, estrazione e revisione fallite nella profonda), `ultra.test.ts` (estrazioni fallite), E2E `research.spec.ts` (URL non valido nel DB dopo il riavvio).
+- **Verifica:** `npm run lint` verde; `npm test` **436 passati** (erano 429); `npm run test:e2e` **24 passati, 3 saltati**. `dist:local` non rieseguito (nessun cambio al packaging).
+- **Ancora aperti**: QA-017 e QV-002 (errori parziali di ricerca e lettura non mostrati: serve un avviso nuovo nella UI, decisione di prodotto; il `Reader` già sostituisce le pagine fallite con altri risultati), QA-019, QA-012, QA-013, QA-014, QA-015, QA-018. Ultra: la ripresa rifà l'iterazione interrotta e l'input di un tentativo fallito resta addebitato (per scelta, ADR 018: conteggio prudente).
+
 ## Fase 4.5 — Core Experience (2026-11-22, ADR 016)
 - **Motore dei compiti** in `src/main/task.ts`, puro e senza chiamate al modello:
   - `plan()`: intenti, profondità, web, passaggi, verifica, grafico, esercizi, semplificazione e ripiego;

@@ -15,13 +15,13 @@ Stato: tre modalità distinte (Chat, Ricerca, Ricerca profonda) e azioni di stud
 5. ~~**Report lento senza avanzamento.**~~ — Ricerca veloce: risposta in streaming (primo testo a ~2,5 s dal vivo). Ricerca profonda: il report resta JSON senza streaming (90–120 s con modelli lenti, per scelta: è la modalità approfondita).
 6. **SearXNG va avviato a mano.** Nella Ricerca veloce l'errore arriva subito (nessuna chiamata al modello prima della ricerca); nella profonda dopo la pianificazione.
 7. **Timeout per chiamata uguale per ogni fase**: invariato.
-8. **Dopo "Interrompi", il worker Readability resta attivo fino a 15 s.** Invariato.
+8. ~~**Dopo "Interrompi", il worker Readability resta attivo fino a 15 s.**~~ — risolto il 2026-11-23 (QA-011).
 9. **Finestre strette**: il suggerimento sotto il composer è nascosto. Invariato; i nomi delle modalità sono più lunghi ("Ricerca profonda"), il test di layout passa a tutte le misure.
 17. ~~**Ripiego silenzioso su un modello locale.**~~ — risolto (ADR 013: avviso sotto la risposta e sotto il composer). Se la chiave del provider cloud non si decifra (o il provider dà errore), "Automatico" passa al candidato successivo, anche un modello locale minuscolo, senza dirlo: le risposte peggiorano molto senza avviso. Visto nella prova dal vivo con una copia dei dati senza `Local State`.
 
 ## Sicurezza (sotto la soglia della review, non sfruttabili)
 10. ~~`data-message` scritto dal modello~~ — corretto, ora con E2E (`e2e/chat.spec.ts`, provato per mutazione: senza la regola il test fallisce).
-11. `App.tsx`: `new URL(s.url)` lancia un errore su un URL malformato e smonta la vista. Oggi è irraggiungibile, perché le fonti sono filtrate a monte.
+11. ~~`App.tsx`: `new URL(s.url)` lancia un errore su un URL malformato e smonta la vista.~~ — risolto il 2026-11-23 (QA-016).
 12. **Ipotesi non verificate.** La protezione contro gli IPv4-mapped si basa sui test esistenti. La conclusione "niente XSS" presuppone che la CSP del `index.html` resti intatta nel pacchetto finale.
 
 ## Non provato

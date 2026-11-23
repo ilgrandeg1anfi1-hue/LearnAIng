@@ -140,26 +140,33 @@ export async function fetchPage(url: string, { signal, allowed = isPublicAddress
 }
 
 /** Main text of a fetched page, read in a worker thread: Readability on hostile markup can run for minutes. */
-export async function readable(page: Fetched): Promise<{ title: string; text: string }> {
-  return runReadable(createReadableWorker({ workerData: { page }, resourceLimits: { maxOldGenerationSizeMb: 1536 } }), READABLE_TIMEOUT_MS)
+export async function readable(page: Fetched, signal?: AbortSignal): Promise<{ title: string; text: string }> {
+  return runReadable(createReadableWorker({ workerData: { page }, resourceLimits: { maxOldGenerationSizeMb: 1536 } }), READABLE_TIMEOUT_MS, signal)
 }
 
-/** Settles with the worker's first message. A timeout, a crash or an out-of-memory exit is 'heavy': the page is not read. */
-export function runReadable(worker: Worker, timeoutMs: number): Promise<{ title: string; text: string }> {
+/**
+ * Settles with the worker's first message. A timeout, a crash or an out-of-memory exit is 'heavy': the page is not read.
+ * An abort of `signal` (Stop) ends the worker at once and rejects with the signal's reason.
+ */
+export function runReadable(worker: Worker, timeoutMs: number, signal?: AbortSignal): Promise<{ title: string; text: string }> {
   return new Promise((resolve, reject) => {
     let settled = false
     const settle = (fn: () => void) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', stop) // one signal serves a whole research: no listener left per page
       void worker.terminate() // the reader may leave timers or handles open after its result
       fn()
     }
     const fail = () => settle(() => reject(new WebError('heavy')))
+    const stop = () => settle(() => reject(signal?.reason))
     const timer = setTimeout(fail, timeoutMs)
     worker.on('message', (page: { title: string; text: string }) => settle(() => resolve(page)))
     // The error listener stays attached after settling: an 'error' with no listener would crash the main process.
     worker.on('error', fail)
     worker.on('exit', fail)
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
   })
 }

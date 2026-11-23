@@ -293,6 +293,18 @@ describe('ultra: cancel and resume', () => {
     expect(r.used.calls).toBe(saved.used.calls + resumed.ops.filter((o) => o.op.startsWith('ask')).length)
   })
 
+  // A model outage while extracting is not "no sources": the run must stay resumable (index.ts marks only
+  // ResearchError as failed) and say what went wrong.
+  it('every extract failing on a model error rejects with that error, not with noSources', async () => {
+    const down = new Error('model down')
+    const f = fake({
+      onCall: (_c, kind) => {
+        if (kind === 'extract') throw down
+      }
+    })
+    await expect(ultra('Perché le api sono importanti?', LIMITS, f.deps)).rejects.toBe(down)
+  })
+
   it('a resumed run keeps the clock of the first one', async () => {
     const f = fake()
     const saved = { ...(await ultra('Perché le api sono importanti?', { ...LIMITS, iterations: 1 }, f.deps)).state, used: { tokens: 0, micros: 0, ms: 10 * 60_000, calls: 0 } }
