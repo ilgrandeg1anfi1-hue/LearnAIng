@@ -1,6 +1,6 @@
 // Rule-based model choice per pipeline phase: transparent rules on registry metadata, no "smart" routing.
 // Shared: main routes the request, the renderer shows which model "Automatic" stands for.
-// A model chosen by hand for a chat always wins over this.
+// A model chosen by hand wins over this: the chat's own, else the one chosen in Settings for the phase.
 import { looksSmall } from './reply'
 
 export type Routable = {
@@ -65,3 +65,21 @@ export const AUTO_ATTEMPTS = 3
 
 export const route = <T extends Routable>(models: T[], phase: Phase, hasDocuments = false): T | undefined =>
   ranked(models, phase, hasDocuments)[0]
+
+/** Models chosen by hand per phase in Settings (`route.<phase>` = model id). */
+export type Pins = Partial<Record<Phase, number>>
+export const pinsOf = (settings: Partial<Record<string, string>>): Pins =>
+  Object.fromEntries(Object.keys(rules).flatMap((phase) => (Number(settings[`route.${phase}`]) > 0 ? [[phase, Number(settings[`route.${phase}`])]] : [])))
+
+/**
+ * Models tried in turn for a request: the chat's own model, else the phase's model from Settings, else the router's
+ * first AUTO_ATTEMPTS (any usable model if none fits the phase). A model chosen by hand is used alone, as chosen.
+ * `hasDocuments`: a phase's cloud model is passed over while a local model can answer, so documents stay on this PC.
+ */
+export function candidates<T extends Routable & { id: number }>(enabled: T[], phase: Phase, chatPin: number | null, pins: Pins = {}, hasDocuments = false): T[] {
+  const auto = ranked(enabled, phase, hasDocuments)
+  const keepLocal = hasDocuments && auto.some((m) => m.local)
+  const pinned = enabled.find((m) => m.id === chatPin) ?? enabled.find((m) => m.id === pins[phase] && (m.local || !keepLocal))
+  if (pinned) return [pinned]
+  return (auto.length ? auto : ranked(enabled, 'chat', hasDocuments)).slice(0, AUTO_ATTEMPTS)
+}

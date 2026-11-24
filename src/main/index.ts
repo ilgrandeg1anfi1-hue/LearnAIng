@@ -12,11 +12,12 @@ import { APP_CSP, appDocument, appRoute, BRIDGE, lesson, mistakes, toMarkdown } 
 import { translate, type Key } from '../shared/i18n'
 import { presets, searchPresets } from '../shared/presets'
 import { stripThinking } from '../shared/reply'
-import { AUTO_ATTEMPTS, ranked, type Phase } from '../shared/router'
+import { candidates as choose, pinsOf, type Phase } from '../shared/router'
 import { unitStatuses, type UnitStatus } from '../shared/study'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
 import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
+import { exportData, importData, ImportError } from './backup'
 import { askJson, FORMAT, languageRule, research, ResearchError, type Mode, type Page, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
 import { SearchError, searchProvider } from './search'
@@ -46,7 +47,7 @@ import {
   rendererFile,
   type ProviderInput,
   type SearchInput,
-  type Settings
+  type Prefs
 } from './security'
 import {
   addDocument,
@@ -199,7 +200,7 @@ app.on('second-instance', () => {
 let db: DatabaseSync
 
 /** Stored settings that are still valid, over defaults (UI language follows the OS until chosen). */
-function settings(): Required<Settings> {
+function settings(): Prefs {
   const stored = Object.entries(getSettings(db)).filter(([key, value]) => isSetting(key, value))
   return { theme: 'system', language: app.getLocale().startsWith('it') ? 'it' : 'en', ...Object.fromEntries(stored) }
 }
@@ -299,9 +300,7 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
   const reply: Reply = { model: null, fallback_from: null, truncated: false, task: null, evidence: null }
   const ask = async (phase: Phase, messages: ChatMessage[], stream = false, o: AskOptions = {}) => {
     const enabled = listModels(db).filter((m) => m.enabled) // fresh: a model that just failed is skipped by the router
-    const pinned = enabled.find((m) => m.id === pinnedId)
-    const fit = ranked(enabled, phase)
-    const candidates = pinned ? [pinned] : (fit.length ? fit : ranked(enabled, 'chat')).slice(0, AUTO_ATTEMPTS)
+    const candidates = choose(enabled, phase, pinnedId, pinsOf(settings()))
     if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
     let last: unknown
     for (const [i, model] of candidates.entries()) {
@@ -436,7 +435,7 @@ async function runUltra(run: UltraRun, wc: WebContents): Promise<[Message, Messa
         checkpoint: (state) => saveUltraState(db, run.id, state),
         progress: (p) => !wc.isDestroyed() && wc.send('ultra:progress', id, p),
         signal: controller.signal,
-        price: priceOf(listModels(db), chat.model_id)
+        price: priceOf(listModels(db), chat.model_id, pinsOf(settings()))
       },
       history,
       saved
@@ -716,9 +715,8 @@ app.whenReady().then(() => {
         return saveReport(id, content as string, answer, sources, notes, [analysis ?? '', explored], { ...reply, task, evidence })
       }
       const enabled = listModels(db).filter((m) => m.enabled)
-      const pinned = enabled.find((m) => m.id === chat.model_id)
       // Chats with documents stay on local models while one is usable (the rewrite below uses the same first candidate).
-      const candidates = pinned ? [pinned] : ranked(enabled, 'chat', hasDocuments).slice(0, AUTO_ATTEMPTS)
+      const candidates = choose(enabled, 'chat', chat.model_id, pinsOf(settings()), hasDocuments)
       if (!candidates.length) throw new Error(t(enabled.length ? 'chat.noWorkingModel' : 'chat.noModel'))
 
       // Stop (Interrompi, chat deleted) and the overall timeout both end the stream through one signal, retrieval included.
@@ -1081,6 +1079,33 @@ app.whenReady().then(() => {
       nativeTheme.themeSource = settings().theme
     }
   )
+
+  // Export and import (ADR 004): files only through the system dialogs, never a path from the renderer.
+  handle('data:export', (a) => a.length === 0, async (sender) => {
+    const win = BrowserWindow.fromWebContents(sender as WebContents)
+    const options = {
+      defaultPath: join(app.getPath('documents'), `learnaing-${new Date().toISOString().slice(0, 10)}.learnaing`),
+      filters: [{ name: t('data.filter'), extensions: ['learnaing'] }]
+    }
+    const { canceled, filePath } = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options))
+    if (canceled || !filePath) return null
+    // shortcut: synchronous, the window waits while a big database is copied; move it to a worker if exports take seconds.
+    exportData(db, filePath, app.getPath('userData'))
+    return basename(filePath)
+  })
+  handle('data:import', (a) => a.length === 0, async (sender) => {
+    const win = BrowserWindow.fromWebContents(sender as WebContents)
+    // .airl: the export's name in the first plan of the app (ADR 004).
+    const options = { properties: ['openFile'] as 'openFile'[], filters: [{ name: t('data.filter'), extensions: ['learnaing', 'airl'] }] }
+    const { canceled, filePaths } = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options))
+    if (canceled || !filePaths.length) return null
+    const trusted = { providers: presets.map((p) => p.base_url), search: Object.values(searchPresets).map((p) => p.base_url) }
+    try {
+      return importData(db, filePaths[0], app.getPath('userData'), trusted)
+    } catch (e) {
+      throw e instanceof ImportError ? new Error(t(`data.${e.code}`)) : e
+    }
+  })
 
   createWindow()
   app.on('activate', () => {

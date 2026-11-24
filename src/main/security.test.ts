@@ -87,6 +87,11 @@ describe('IPC argument validators', () => {
     expect(isSetting('theme', 'blue')).toBe(false)
     expect(isSetting('apiKey', 'x')).toBe(false)
     for (const key of ['__proto__', 'constructor', 'toString', 1]) expect(isSetting(key, 'it')).toBe(false)
+    // A phase's model: a model id, or '' for automatic.
+    expect(isSetting('route.extract', '12')).toBe(true)
+    expect(isSetting('route.chat', '')).toBe(true)
+    for (const v of ['0', '-1', '1.5', 'x', '12 ', 12, null]) expect(isSetting('route.chat', v), String(v)).toBe(false)
+    expect(isSetting('route.other', '1')).toBe(false)
   })
 })
 
@@ -244,6 +249,10 @@ describe('portableLauncherDir', () => {
   })
   it('compares the folder case-insensitively, as Windows does', () => {
     expect(portableLauncherDir(folder.toUpperCase(), exe, exists)).toBeDefined()
+  })
+  it('works from the root of a USB stick ("E:" from the launcher)', () => {
+    expect(portableLauncherDir('E:', 'E:\\LearnAIng.exe', () => true)).toBe('E:\\')
+    expect(portableLauncherDir('E:\\', 'E:\\LearnAIng.exe', () => true)).toBe('E:\\')
   })
 })
 

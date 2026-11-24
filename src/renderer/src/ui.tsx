@@ -25,6 +25,10 @@ type ProseProps = {
 
 // Memoized: every streamed delta or keystroke re-renders App, and re-parsing the whole thread each time made long chats lag.
 // An answer is Markdown with optional ```chart and ```exercise blocks (ADR 016), drawn by the components below.
+/** A model's name, with its provider only when another enabled model has the same name. */
+export const modelLabel = (m: { name: string; provider: string }, enabled: { name: string }[]) =>
+  enabled.filter((o) => o.name === m.name).length > 1 ? `${m.name} · ${m.provider}` : m.name
+
 export const Prose = memo(function Prose({ content, t, citations = [], citeLabel, messageId, answers = [], onAnswer, live = false }: ProseProps) {
   const parts = useMemo(() => segments(stripThinking(content), live), [content, live])
   const cited = citations.map((c) => ({ n: c.n, source: c.document }))

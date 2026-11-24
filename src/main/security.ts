@@ -3,6 +3,7 @@ import { BlockList, isIP } from 'node:net'
 import { dirname, resolve, sep } from 'node:path'
 import { kinds, type Kind } from './providers'
 import { searchKinds, type SearchKind } from './search'
+import { rules, type Phase } from '../shared/router'
 
 /**
  * True only if the IPC sender frame is our renderer page: same scheme and host (learnaing://app, or the dev server's
@@ -45,10 +46,16 @@ export function isText(v: unknown, max: number): v is string {
 }
 
 export const settingValues = { theme: ['system', 'light', 'dark'], language: ['it', 'en'] } as const
-export type Settings = { -readonly [K in keyof typeof settingValues]?: (typeof settingValues)[K][number] }
+/** `route.<phase>`: the model chosen by hand for a phase of the router (a model id, '' = automatic). */
+export type RouteKey = `route.${Phase}`
+export const routeKeys = Object.keys(rules).map((phase) => `route.${phase}`) as RouteKey[]
+export type Settings = { -readonly [K in keyof typeof settingValues]?: (typeof settingValues)[K][number] } & { [K in RouteKey]?: string }
+/** What the app reads: theme and language always have a value. */
+export type Prefs = Settings & Required<Pick<Settings, keyof typeof settingValues>>
 
 /** Only known setting keys, each with one of its allowed values. */
 export function isSetting(key: unknown, value: unknown): boolean {
+  if (routeKeys.includes(key as RouteKey)) return typeof value === 'string' && /^(?:[1-9]\d{0,11})?$/.test(value)
   if (typeof key !== 'string' || !Object.hasOwn(settingValues, key)) return false
   return (settingValues[key as keyof typeof settingValues] as readonly unknown[]).includes(value)
 }
@@ -168,7 +175,9 @@ export function isExternalUrl(url: string): boolean {
  */
 export function portableLauncherDir(dir: string | undefined, file: string | undefined, exists: (path: string) => boolean): string | undefined {
   if (!dir || !file) return undefined
-  const folder = resolve(dir)
+  // NSIS gives a drive root as "E:" (USB stick): alone, resolve() reads it as that drive's current folder, which an
+  // inherited "=E:" variable (cmd.exe) can set elsewhere; "E:\" is always the root.
+  const folder = resolve(dir + sep)
   const exe = resolve(file)
   // Windows paths are case-insensitive, and the app ships for Windows only.
   if (dirname(exe).toLowerCase() !== folder.toLowerCase() || !exists(exe)) return undefined

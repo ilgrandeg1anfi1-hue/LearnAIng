@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import it from '../src/shared/locales/it.json'
 import pkg from '../package.json'
+import { addMockProvider, startMockProvider } from './mock-provider'
 
 // The real portable exe (NSIS launcher → extracts to %TEMP% → starts Electron). Run in CI only:
 // locally Smart App Control blocks unsigned exes. Usage: PORTABLE_EXE=dist\x-portable.exe npx playwright test portable
@@ -23,6 +24,11 @@ const appProcesses = () =>
     .filter(Boolean)
 
 const errors: string[] = []
+
+// A fresh profile has no model: without one, Enter sends nothing (QA #92). The fake listens on 127.0.0.1, allowed as a local server.
+let mock: Awaited<ReturnType<typeof startMockProvider>>
+test.beforeAll(async () => (mock = await startMockProvider()))
+test.afterAll(() => mock?.close())
 
 // Playwright's _electron.launch needs --inspect, which the exe's fuses disable: drive the window over CDP instead.
 async function launch(exe: string, logFile: string) {
@@ -75,6 +81,7 @@ test('the real portable exe extracts to %TEMP%, keeps its data next to itself an
 
   await expect(win).toHaveTitle('LearnAIng')
   await expect(win.locator('.version')).toHaveText(`v${pkg.version}`)
+  await addMockProvider(win, mock.url)
   const box = win.getByRole('textbox', { name: it['composer.label'] })
   await box.fill(question)
   await box.press('Enter')
@@ -88,6 +95,7 @@ test('the real portable exe extracts to %TEMP%, keeps its data next to itself an
   const db = new DatabaseSync(dbFile, { readOnly: true })
   expect(db.prepare('SELECT title FROM chats').all()).toEqual([{ title: question }])
   expect(db.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 2 })
+  expect(db.prepare('SELECT model FROM messages WHERE role = ?').get('assistant')).toEqual({ model: 'mock-model' })
   db.close()
 
   // Second run: the chat is still there and can be opened.

@@ -258,7 +258,7 @@ const VACUUM_VERSION = 7
  * instead of failing halfway. ROLLBACK only if a transaction is still open: SQLite may already have rolled it back
  * after an error, and a failing ROLLBACK must not hide the original error.
  */
-function transaction<T>(db: DatabaseSync, fn: () => T): T {
+export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE')
   try {
     const result = fn()

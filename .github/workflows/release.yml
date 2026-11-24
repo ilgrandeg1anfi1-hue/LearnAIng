@@ -29,6 +29,10 @@ jobs:
       - name: Checksums
         shell: bash
         run: cd dist && sha256sum learnaing-*-setup.exe learnaing-*-portable.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # The exact portable exe about to be published, run for real (launcher, %TEMP%, data next to it, restart).
+      - name: Run the real portable exe
+        shell: bash
+        run: PORTABLE_EXE="$(ls dist/learnaing-*-portable.exe)" npx playwright test portable --reporter=list
       - name: Upload release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

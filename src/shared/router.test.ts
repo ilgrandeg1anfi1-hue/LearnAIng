@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ranked, route, type Routable } from './router'
+import { candidates, pinsOf, ranked, route, type Routable } from './router'
 
 const model = (name: string, m: Partial<Routable> = {}): Routable => ({
   name,
@@ -90,5 +90,31 @@ describe('route', () => {
     expect(ranked([bigCloud, cheapCloud, failedLocal], 'chat', true).map((m) => m.name)).toEqual(['flagship', 'mini'])
     expect(ranked([bigCloud, cheapCloud, disabledLocal], 'chat', true).map((m) => m.name)).toEqual(['flagship', 'mini'])
     expect(route([failedLocal], 'chat', true)).toBeUndefined()
+  })
+})
+
+describe('candidates', () => {
+  const withId = (id: number, m: Routable) => ({ ...m, id })
+  const [l, c, b] = [withId(1, local), withId(2, cheapCloud), withId(3, bigCloud)]
+  const all = [l, c, b]
+
+  it('the chat model wins, then the phase model from Settings, then the router', () => {
+    expect(candidates(all, 'extract', 2, { extract: 1 })).toEqual([c])
+    expect(candidates(all, 'extract', null, { extract: 1 })).toEqual([l])
+    expect(candidates(all, 'extract', null, { plan: 1 }).map((m) => m.id)).toEqual([3, 2, 1])
+  })
+
+  it('ignores a pin to a model that is gone or disabled', () => {
+    expect(candidates([c, b], 'chat', 9, { chat: 1 }).map((m) => m.id)).toEqual([3, 2])
+  })
+
+  it('keeps a chat with documents off a cloud phase model while a local one can answer', () => {
+    expect(candidates(all, 'chat', null, { chat: 3 }, true)).toEqual([l])
+    expect(candidates([c, b], 'chat', null, { chat: 3 }, true)).toEqual([b])
+    expect(candidates(all, 'chat', 3, {}, true)).toEqual([b]) // a chat's own model is the user's choice for that chat
+  })
+
+  it('reads the pins from the settings, ignoring automatic and junk', () => {
+    expect(pinsOf({ 'route.chat': '4', 'route.plan': '', 'route.extract': 'x', theme: 'dark' })).toEqual({ chat: 4 })
   })
 })

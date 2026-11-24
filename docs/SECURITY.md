@@ -14,6 +14,7 @@
 | Endpoint configurati come proxy (renderer compromesso) | XSS (bloccata da DOMPurify e CSP) che crea un provider o cambia il motore di ricerca verso un host qualsiasi, con il main come proxy | conferma nativa dal main per endpoint non locali e non preset, con l'host mostrato (il renderer non può premerla; "Annulla" rifiuta); link-local (169.254/16, fe80::/10) rifiutati; chiavi solo su https o loopback |
 | Dati a riposo e cancellazione | chi legge la cartella dati; residui del file dopo la cancellazione | DB non cifrato (decisione di prodotto, BitLocker consigliato, vedi PRIVACY.md); chiavi API con DPAPI, legate all'utente Windows; `secure_delete` attivo, indice FTS compattato dopo le cancellazioni, `VACUUM` una tantum all'aggiornamento; citazioni salvate fino all'eliminazione della chat (limite noto) |
 | Mini-app malevole | codice generato dal modello (ADR 019) | iframe `sandbox="allow-scripts"` senza `allow-same-origin` (origine opaca), documento da `learnaing-app://` con CSP `default-src 'none'`/`connect-src 'none'` in header e `<meta>`, richieste http(s)/ws(s) di ogni pagina cancellate dalla sessione, WebRTC solo via un proxy inesistente, navigazione dei frame limitata alle lezioni, `postMessage` a schema fisso validato nel renderer e di nuovo nel main |
+| File di import ostile | `.learnaing` costruito da altri (ADR 020) | file solo dal dialogo del main, validato su una copia: `application_id`, versione, `integrity_check`, schema identico alle migrazioni (niente trigger o viste in più), chiavi esterne, tipi e intervalli degli interi; merge in una transazione; provider e motore di ricerca solo per indirizzi senza conferma (preset, loopback) e mai con chiave; impostazioni filtrate da `isSetting`; JSON delle risposte rivalidati in lettura come sempre |
 | Segreti nel repo | errori umani | `.gitignore`, gitleaks pre-commit e in CI, secret scanning e push protection di GitHub (repo pubblico) |
 | Dipendenze vulnerabili | supply chain | dipendenze minime, `npm audit` in CI, Electron aggiornato a ogni fase, action CI fissate per SHA |
 | Exe usato come runtime Node | malware che sfrutta un binario firmato | Electron fuses: RunAsNode / NODE_OPTIONS / `--inspect` disabilitati, integrità asar |
@@ -24,7 +25,7 @@
 - [ ] CSP di produzione senza `unsafe-inline`/`unsafe-eval`/origini remote (`grep unsafe out/renderer/index.html` → vuoto).
 - [ ] Ogni nuovo canale IPC passa da `handle()` con validatore; il preload non espone `ipcRenderer`.
 - [ ] E2E verde: niente `require`/`process` nel renderer, script inline bloccati, navigazione e `window.open` bloccati.
-- [ ] Nessuna chiave in IPC, log o export (test dedicati dalla Fase 2).
+- [ ] Nessuna chiave in IPC, log o export (test dedicati dalla Fase 2; export: `src/main/backup.test.ts`, `e2e/data.spec.ts`).
 - [ ] Contenuti esterni delimitati nei prompt; output modello validato.
 - [ ] `npm audit --audit-level=high` pulito; Electron all'ultima versione stabile.
 - [ ] gitleaks attivo (`git config core.hooksPath` → `.githooks`).

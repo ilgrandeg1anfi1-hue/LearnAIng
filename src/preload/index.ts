@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { Mode, Progress, Source } from '../main/research'
-import type { ModelMeta, ProviderInput, SearchInput, Settings } from '../main/security'
+import type { Imported } from '../main/backup'
+import type { ModelMeta, Prefs, ProviderInput, SearchInput, Settings } from '../main/security'
 import type { Chat, Citation, Course, CourseDetail, Document, ExerciseAnswer, Message, Model, Note, Provider, SearchEngine } from '../main/store'
 import type { SendMode, Task } from '../main/task'
 import type { Unit, UnitStatus } from '../shared/study'
@@ -69,9 +70,12 @@ const api = {
    */
   addDocuments: (chatId: number | null): Promise<{ chatId: number | null; errors: string[] } | null> => ipcRenderer.invoke('docs:add', chatId),
   deleteDocument: (id: number): Promise<void> => ipcRenderer.invoke('docs:delete', id),
-  getSettings: (): Promise<Required<Settings>> => ipcRenderer.invoke('settings:get'),
-  setSetting: <K extends keyof Settings>(key: K, value: Required<Settings>[K]): Promise<void> =>
+  getSettings: (): Promise<Prefs> => ipcRenderer.invoke('settings:get'),
+  setSetting: <K extends keyof Settings>(key: K, value: NonNullable<Settings[K]>): Promise<void> =>
     ipcRenderer.invoke('settings:set', key, value),
+  /** Export and import through the system dialogs: null = cancelled. */
+  exportData: (): Promise<string | null> => ipcRenderer.invoke('data:export'),
+  importData: (): Promise<Imported | null> => ipcRenderer.invoke('data:import'),
   listProviders: (): Promise<Provider[]> => ipcRenderer.invoke('providers:list'),
   createProvider: (input: ProviderInput): Promise<Provider> => ipcRenderer.invoke('providers:create', input),
   deleteProvider: (id: number): Promise<void> => ipcRenderer.invoke('providers:delete', id),
@@ -129,6 +133,8 @@ export type {
   SearchInput,
   SendMode,
   Settings,
+  Prefs,
+  Imported,
   Source,
   Task,
   UltraLimits,

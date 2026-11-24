@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, Settings, Source, UltraLimits, UltraView, Unit, UnitStatus } from '../../preload'
+import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, Source, UltraLimits, UltraView, Unit, UnitStatus } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
 import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
-import { ranked, route } from '../../shared/router'
+import { candidates, pinsOf, ranked } from '../../shared/router'
 import { priceOf, ULTRA_DEFAULTS } from '../../shared/ultra'
 import { unitStatuses } from '../../shared/study'
 import type { AppMessage } from '../../shared/miniapp'
@@ -11,10 +11,10 @@ import { EvidencePanel, EvidenceSummary } from './Evidence'
 import { LessonView } from './Lesson'
 import SettingsView from './Settings'
 import { UltraConfirm, UltraPanel } from './Ultra'
-import { BookIcon, CloseIcon, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
+import { BookIcon, CloseIcon, modelLabel, PencilIcon, PlusIcon, Prose, TrashIcon, type T } from './ui'
 import icon from '../../../build/icon.svg'
 
-type Prefs = Required<Settings>
+type Prefs = Awaited<ReturnType<typeof window.api.getSettings>>
 // 'ultra' (Conoscenza Ultra, ADR 018) is not sent as a message: it asks for its limits first, then runs on its own channel.
 const sendModes = ['auto', 'chat', 'normal', 'deep', 'ultra'] as const
 type Mode = (typeof sendModes)[number]
@@ -102,9 +102,11 @@ export default function App() {
     window.api.listCourses().then(setCourses, onError)
   }, [])
 
-  // Settings may have changed the registry: reload it whenever the chat view comes back (and at startup).
+  // Settings may have changed the registry or the phase models: reload them whenever the chat view comes back (and at startup).
   useEffect(() => {
-    if (!settingsOpen) window.api.listModels().then(setModels, (e: unknown) => setError(errorText(e)))
+    if (settingsOpen) return
+    window.api.listModels().then(setModels, (e: unknown) => setError(errorText(e)))
+    window.api.getSettings().then(setPrefs, (e: unknown) => setError(errorText(e))) // models chosen per phase
   }, [settingsOpen])
 
   // Buffered per frame: one state update per token made long replies lag. Pending text left when a send ends is dropped with the pending state.
@@ -155,7 +157,8 @@ export default function App() {
 
   if (!prefs) return null
   const enabled = models.filter((m) => m.enabled)
-  const auto = route(enabled, 'chat', documents.length > 0)
+  // What Automatic stands for here: the chat model chosen in Settings, else the router's choice.
+  const auto = candidates(enabled, 'chat', null, pinsOf(prefs), documents.length > 0)[0]
   /** The model the next message goes to: the one picked by hand, else the automatic choice. */
   const ready = enabled.find((m) => m.id === modelId) ?? auto
   // The picker offers a short list, the router's order (models that answered their check first), never failed ones.
@@ -164,10 +167,10 @@ export default function App() {
   const pinned = enabled.find((m) => m.id === modelId)
   if (pinned && !picks.includes(pinned)) picks.push(pinned)
   // Same name from two providers: only then is the provider shown.
-  const shortName = (m: Model) => (enabled.filter((o) => o.name === m.name).length > 1 ? `${m.name} · ${m.provider}` : m.name)
+  const shortName = (m: Model) => modelLabel(m, enabled)
   const live = pending?.chatId === currentId ? pending : null
   /** What Conoscenza Ultra charges per token for this chat (null: unknown, only the token limit applies). */
-  const ultraPrice = priceOf(models, modelId)
+  const ultraPrice = priceOf(models, modelId, pinsOf(prefs))
 
   /** Puts focus back on a row button once its inline control has closed (after the rerender, hence rAF). */
   function focusRowButton(id: number, action: 'rename' | 'delete') {
@@ -468,7 +471,7 @@ export default function App() {
     }
   }
 
-  async function updatePref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
+  async function updatePref<K extends keyof Prefs>(key: K, value: NonNullable<Prefs[K]>) {
     try {
       await window.api.setSetting(key, value)
       setPrefs(await window.api.getSettings())
@@ -665,7 +668,16 @@ export default function App() {
         )}
 
         {settingsOpen ? (
-          <SettingsView t={t} onClose={() => setSettingsOpen(false)} onError={fail} />
+          <SettingsView
+            t={t}
+            onClose={() => setSettingsOpen(false)}
+            onError={fail}
+            onImported={() => {
+              window.api.getSettings().then(setPrefs, fail)
+              window.api.listChats().then(setChats, fail)
+              window.api.listCourses().then(setCourses, fail)
+            }}
+          />
         ) : courseView === 'new' ? (
           <NewCourse
             t={t}

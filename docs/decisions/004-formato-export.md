@@ -13,3 +13,4 @@ Export = `VACUUM INTO` del database SQLite in un file `.learnaing` (nessuna libr
 - Le chiavi vanno reinserite sul nuovo PC (anche perché DPAPI le lega all'utente Windows): comportamento voluto.
 - Le migrazioni di schema devono supportare l'import di versioni precedenti.
 - Test di Fase 8: export → import su profilo vuoto = dati identici; nessuna chiave nell'export.
+- Validazione e regole del merge: [ADR 020](020-export-import-e-modello-per-fase.md).

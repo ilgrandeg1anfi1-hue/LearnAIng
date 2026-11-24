@@ -48,8 +48,12 @@ Deleting a document does not remove the excerpts already cited in saved answers:
 
 The installer does not remove data. After uninstalling, the folder `%APPDATA%\LearnAIng` remains (database, settings and browser profile). Delete it by hand to remove everything. Builds made under the old name (AI Research & Learning) may have left a folder with that name in `%APPDATA%`: delete it too. Portable: delete `LearnAIng-data`. Store: uninstalling removes the data folder, database included (checked on a test package).
 
-## Planned, not in the app yet
+## Export and import
 
-Lessons and the `.learnaing` export. This policy will be updated when they arrive.
+Settings → Data → *Export data* writes a `.learnaing` file (a copy of the database) wherever you choose. It contains all chats, sources, documents, courses, notes, lessons, the list of providers and models and the settings, but **never API keys**: they are removed before the file is written. Anyone who gets the file can read its contents: keep it like the data folder. The file is not encrypted.
+
+*Import data* adds a file's contents to the current data. Only providers and search engines whose address needs no confirmation (the known presets, servers on this PC) come in from a file; any other endpoint must be added again by hand, so a file cannot redirect your questions or keys to a server of its choosing.
+
+Interactive lessons are stored in the same database, like chats.
 
 Contact: open an issue at https://github.com/ilgrandeg1anfi1-hue/LearnAIng/issues

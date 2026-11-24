@@ -1,0 +1,18 @@
+# 020 — Export, import con merge e modello per fase
+
+**Stato:** accettata (2026-11-24). Fase 8 — Dati e rilascio: completa l'ADR 004 (formato) e l'ADR 008 (router).
+
+**Contesto.** L'ADR 004 fissa il formato (`VACUUM INTO`, file `.learnaing`, niente chiavi) ma non come si importa. Un file importato può arrivare da chiunque: è dati non affidabili, come una pagina web. Il router (ADR 008) ammetteva solo un modello fissato per chat; il piano chiedeva anche l'override per fase.
+
+**Decisione.**
+1. **Export** (`src/main/backup.ts`, `exportData`): `VACUUM INTO` di una copia nella cartella dati, poi sulla copia `DELETE` di `provider_keys` e `search_key` con `secure_delete`, `PRAGMA application_id = 0x4c414947` ("LAIG") e `VACUUM`. Solo allora la copia va alla destinazione scelta nel dialogo di sistema (prima come `.part`, poi rinominata): le chiavi non toccano mai il disco di destinazione.
+2. **Validazione** di una copia privata del file, prima di leggere qualsiasi tabella: `application_id` (altrimenti "non è un export"), `user_version` tra 1 e la versione dell'app (più recente → "aggiorna l'app"), `integrity_check`, **schema identico** a quello che producono le nostre migrazioni fino a quella versione (tabelle di FTS5 escluse per nome esatto: niente trigger o viste in più), `foreign_key_check`, tipi dichiarati rispettati in ogni colonna e interi entro `Number.MAX_SAFE_INTEGER` (id entro 2^40). Poi la copia viene migrata alla versione corrente (export di versioni precedenti) e i limiti delle run di Conoscenza Ultra devono essere leggibili.
+3. **Merge**: la copia viene collegata con `ATTACH` e unita in una transazione. Gli id di ogni tabella sono spostati oltre il massimo locale (stessi id su un profilo vuoto) e così le colonne che li citano (mappa `MERGED`); le colonne si leggono dallo schema, quindi una migrazione che aggiunge colonne non richiede modifiche. Chat e percorsi già presenti (stesso titolo e stesso istante di creazione) sono saltati con tutto quello che contengono: importare due volte lo stesso file non aggiunge nulla. Le run Ultra "in corso" arrivano come interrotte.
+4. **Provider e motore di ricerca** entrano solo se il loro indirizzo non richiede conferma (preset esatti, loopback), mai con la chiave; un provider già presente con lo stesso endpoint viene riusato e così i suoi modelli con lo stesso nome. Un file non può quindi indirizzare domande, documenti o chiavi inserite dopo verso un host scelto da chi l'ha scritto. Le impostazioni passano da `isSetting` e non sovrascrivono quelle locali; un modello fissato per fase segue il proprio modello o viene scartato.
+5. **Modello per fase**: impostazioni `route.<fase>` (`chat`, `plan`, `extract`, `synthesize`) con l'id del modello, `''` = Automatico. Precedenza in `candidates()` (`src/shared/router.ts`): modello della chat → modello della fase → router. Un modello scelto a mano si usa da solo, senza ripiego. Nelle chat con documenti un modello cloud scelto per fase non si usa finché un modello locale può rispondere (regola PRIV-05). Il prezzo di Conoscenza Ultra conta anche i modelli fissati per fase.
+
+**Conseguenze.**
+- Un export è leggibile da chiunque abbia il file (non è cifrato): va custodito come la cartella dati.
+- I provider con indirizzi personalizzati vanno aggiunti di nuovo a mano dopo un import (con la conferma dell'endpoint).
+- Export e import sono sincroni nel main: con database molto grandi la finestra attende qualche secondo (`shortcut:` nel codice).
+- Test: `src/main/backup.test.ts` (dati identici su profilo vuoto, nessuna chiave, merge con id spostati, doppio import, versione precedente, file rifiutati), `e2e/data.spec.ts` (export → import dalla UI, modello per fase usato davvero).

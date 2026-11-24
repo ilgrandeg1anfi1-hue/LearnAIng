@@ -1,7 +1,9 @@
 import { Fragment, memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { Model, ModelMeta, Provider, SearchEngine, SearchInput } from '../../preload'
+import type { Model, ModelMeta, Prefs, Provider, SearchEngine, SearchInput } from '../../preload'
 import type { Key } from '../../shared/i18n'
 import { presets, searchPresets } from '../../shared/presets'
+import { route, rules, type Phase } from '../../shared/router'
+import { modelLabel } from './ui'
 
 type T = (key: Key, vars?: Record<string, string>) => string
 /** Runs a change, then reloads providers and models; errors go to the app's error bar. */
@@ -13,7 +15,7 @@ type Check = (ids: number[]) => Promise<void>
 const CHECK_PARALLEL = 4
 
 /** Providers, keys and the model registry. Keys only go in: the list shows whether one is set, never its value. */
-export default function Settings({ t, onClose, onError }: { t: T; onClose: () => void; onError: (e: unknown) => void }) {
+export default function Settings({ t, onClose, onError, onImported }: { t: T; onClose: () => void; onError: (e: unknown) => void; onImported: () => void }) {
   const [providers, setProviders] = useState<Provider[]>([])
   const [models, setModels] = useState<Model[]>([])
   const [engine, setEngine] = useState<SearchEngine | null | undefined>(undefined) // undefined = not loaded yet
@@ -102,6 +104,9 @@ export default function Settings({ t, onClose, onError }: { t: T; onClose: () =>
 
         {/* Remounted when the saved engine changes, so the form starts from it. */}
         {engine !== undefined && <SearchSettings key={`${engine?.kind}|${engine?.base_url}`} engine={engine} t={t} run={run} busy={busy} />}
+
+        <RouteSettings models={models} t={t} run={run} busy={busy} />
+        <DataSettings t={t} run={run} busy={busy} onImported={onImported} />
       </div>
     </section>
   )
@@ -567,5 +572,87 @@ function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null;
         {t('search.save')}
       </button>
     </form>
+  )
+}
+
+/** A model chosen by hand per phase of the router (Settings `route.<phase>`), or Automatic. */
+function RouteSettings({ models, t, run, busy }: { models: Model[]; t: T; run: Run; busy: boolean }) {
+  const [prefs, setPrefs] = useState<Prefs | null>(null)
+  useEffect(() => {
+    void run(async () => setPrefs(await window.api.getSettings()))
+  }, [run])
+  const enabled = models.filter((m) => m.enabled)
+  const label = (m: Model) => modelLabel(m, enabled)
+
+  return (
+    <section className="provider add" aria-labelledby="route-title">
+      <h2 id="route-title">{t('route.title')}</h2>
+      <p className="muted">{t('route.note')}</p>
+      {prefs &&
+        (Object.keys(rules) as Phase[]).map((phase) => {
+          const pinned = enabled.find((m) => String(m.id) === prefs[`route.${phase}`])
+          const auto = route(enabled, phase)
+          return (
+            <label key={phase}>
+              {t(`route.${phase}`)}
+              <select
+                value={pinned ? String(pinned.id) : ''}
+                disabled={busy}
+                onChange={(e) =>
+                  void run(async () => {
+                    await window.api.setSetting(`route.${phase}`, e.target.value)
+                    setPrefs(await window.api.getSettings())
+                  })
+                }
+              >
+                <option value="">{auto ? t('route.auto', { model: label(auto) }) : t('route.autoNone')}</option>
+                {enabled.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {label(m)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        })}
+    </section>
+  )
+}
+
+/** Export to a .learnaing file and import from one (ADR 004); the files are picked in the system dialogs. */
+function DataSettings({ t, run, busy, onImported }: { t: T; run: Run; busy: boolean; onImported: () => void }) {
+  const [notice, setNotice] = useState('')
+  return (
+    <section className="provider add" aria-labelledby="data-title">
+      <h2 id="data-title">{t('data.title')}</h2>
+      <p className="muted">{t('data.note')}</p>
+      <div className="settings-bar">
+        <button
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              const name = await window.api.exportData()
+              if (name) setNotice(t('data.exported', { name }))
+            })
+          }
+        >
+          {t('data.export')}
+        </button>
+        <button
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              const done = await window.api.importData()
+              if (!done) return
+              setNotice(t('data.imported', { chats: String(done.chats), courses: String(done.courses) }))
+              onImported()
+            })
+          }
+        >
+          {t('data.import')}
+        </button>
+        <p role="status">{notice}</p>
+      </div>
+    </section>
   )
 }

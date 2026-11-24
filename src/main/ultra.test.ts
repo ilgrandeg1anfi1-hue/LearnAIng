@@ -354,6 +354,10 @@ describe('ultra: meter and estimate', () => {
     expect(priceOf([model(1, 1, 2), model(2, null, null)], null)).toBeNull()
     expect(priceOf([model(1, 1, 2), model(2, null, null)], 1)).toEqual({ in: 1, out: 2 })
     expect(priceOf([model(1, null, null, true)], null)).toEqual({ in: 0, out: 0 })
+    // A phase model from Settings counts even if it failed its check (it is used as chosen); a chat's own model wins.
+    const failed = { ...model(3, 9, 9), check_error: 'down' }
+    expect(priceOf([model(1, 1, 2), failed], null, { extract: 3 })).toEqual({ in: 9, out: 9 })
+    expect(priceOf([model(1, 1, 2), failed], 1, { extract: 3 })).toEqual({ in: 1, out: 2 })
   })
 
   it('limits: integers within bounds, exactly these keys', () => {

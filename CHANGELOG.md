@@ -2,9 +2,24 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
-## [Non rilasciato]
+## [1.0.0] - 2026-11-24
+Prima versione stabile (Fase 8 — Dati e rilascio, ADR 020).
+
+### Aggiunto
+- **Esporta dati**: Impostazioni → Dati scrive un file `.learnaing` (copia del database fatta con `VACUUM INTO`) con chat, fonti, documenti, percorsi, appunti, lezioni, provider, modelli e impostazioni. Le chiavi API non vengono mai esportate.
+- **Importa dati**: aggiunge il contenuto di un export ai dati presenti. Il file viene controllato prima (export di LearnAIng, versione non più recente dell'app, integrità, schema, tipi dei valori) e unito in un'unica transazione: in caso di errore non cambia nulla. Chat e percorsi già presenti non vengono duplicati; gli export delle versioni precedenti vengono aggiornati. Accettati anche i file `.airl`.
+- **Modello per fase**: in Impostazioni si può scegliere il modello per chat, pianificazione delle ricerche, estrazione dei fatti e report/lezioni/verifica. Il modello scelto per una chat ha la precedenza; "Automatico" mostra il modello che userà davvero.
+- README per gli utenti in italiano e inglese.
+
 ### Corretto
-QA multi-agente della Fase 7.5 (dettagli in `docs/QA_REPORT.md`).
+- Exe portable alla radice di una chiavetta USB: la cartella dati è sempre accanto all'exe, anche quando l'unità eredita dal prompt dei comandi una cartella corrente diversa (prima i dati sarebbero finiti in `%APPDATA%`).
+- Test dell'exe portable (QA #92): ora aggiunge un modello prima di scrivere, quindi prova davvero il salvataggio della chat.
+
+### Sicurezza
+- Un file importato è trattato come non affidabile: niente trigger o viste estranee, nessun provider o motore di ricerca verso indirizzi che richiederebbero conferma, nessuna chiave, impostazioni solo tra quelle note.
+- Il rilascio avvia l'exe portable che sta per pubblicare prima di caricarlo.
+
+### Corretto (QA multi-agente della Fase 7.5, dettagli in `docs/QA_REPORT.md`)
 - **Conoscenza Ultra non supera più il limite di costo** quando i modelli economici falliscono e le chiamate passano a uno più caro: il prezzo della run considera tutti i modelli che Automatico può usare.
 - Conoscenza Ultra: un errore del modello o della ricerca, o un budget esaurito, dalla seconda iterazione in poi ferma la run con il motivo invece di chiuderla come completa.
 - Verifica: una citazione con un numero di fonte non valido, o oltre la quarta, rende l'affermazione non verificata invece di essere ignorata; parole sparse unite da "..." o parti molto distanti non contano come passaggio copiato; il riepilogo con sole contraddizioni apre il pannello.
