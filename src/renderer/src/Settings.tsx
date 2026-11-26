@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Model, ModelMeta, Prefs, Provider, SearchEngine, SearchInput } from '../../preload'
 import type { Key } from '../../shared/i18n'
-import { presets, searchPresets } from '../../shared/presets'
+import { isOldSearxngDefault, presets, searchPresets } from '../../shared/presets'
 import { route, rules, type Phase } from '../../shared/router'
 import { modelLabel } from './ui'
 
@@ -517,17 +517,20 @@ function AddProvider({ t, run, busy }: { t: T; run: Run; busy: boolean }) {
   )
 }
 
-/** The web search engine used by research. Changing engine or endpoint drops the saved key (main does it too). */
+/**
+ * The web search engine used by research: the built-in SearXNG (no engine saved, ADR 021) or one of the user's.
+ * Changing engine or endpoint drops the saved key (main does it too).
+ */
 function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null; t: T; run: Run; busy: boolean }) {
-  const [kind, setKind] = useState<SearchInput['kind']>(engine?.kind ?? 'searxng')
+  const [kind, setKind] = useState<SearchInput['kind'] | 'bundled'>(engine?.kind ?? 'bundled')
   const [url, setUrl] = useState(engine?.base_url ?? searchPresets.searxng.base_url)
   const [key, setKey] = useState('')
-  const changed = !engine || engine.kind !== kind || engine.base_url !== url.trim()
+  const changed = kind === 'bundled' ? engine !== null : !engine || engine.kind !== kind || engine.base_url !== url.trim()
 
   function save(e: FormEvent) {
     e.preventDefault()
     void run(async () => {
-      if (changed) await window.api.setSearchEngine({ kind, base_url: url.trim() })
+      if (changed) await window.api.setSearchEngine(kind === 'bundled' ? null : { kind, base_url: url.trim() })
       if (kind === 'brave' && key.trim()) await window.api.setSearchKey(key.trim())
       setKey('')
     })
@@ -542,11 +545,12 @@ function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null;
         <select
           value={kind}
           onChange={(e) => {
-            const next = e.target.value as SearchInput['kind']
+            const next = e.target.value as SearchInput['kind'] | 'bundled'
             setKind(next)
-            setUrl(engine?.kind === next ? engine.base_url : searchPresets[next].base_url)
+            if (next !== 'bundled') setUrl(engine?.kind === next ? engine.base_url : searchPresets[next].base_url)
           }}
         >
+          <option value="bundled">{t('search.bundled')}</option>
           {Object.entries(searchPresets).map(([k, p]) => (
             <option key={k} value={k}>
               {p.name}
@@ -554,10 +558,12 @@ function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null;
           ))}
         </select>
       </label>
-      <label>
-        {t('provider.endpoint')}
-        <input value={url} required spellCheck={false} onChange={(e) => setUrl(e.target.value)} />
-      </label>
+      {kind !== 'bundled' && (
+        <label>
+          {t('provider.endpoint')}
+          <input value={url} required spellCheck={false} onChange={(e) => setUrl(e.target.value)} />
+        </label>
+      )}
       {kind === 'brave' && (
         <label>
           {t('search.key')}
@@ -566,9 +572,10 @@ function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null;
         </label>
       )}
       <p role="status" className="muted">
-        {engine ? t('search.current', { name: searchPresets[engine.kind].name, url: engine.base_url }) : t('search.none')}
+        {engine ? t('search.current', { name: searchPresets[engine.kind].name, url: engine.base_url }) : t('search.bundledCurrent')}
       </p>
-      <button type="submit" className="primary" disabled={busy || !url.trim() || (!changed && !key.trim())}>
+      {isOldSearxngDefault(engine) && <p className="muted">{t('search.oldDefaultNote')}</p>}
+      <button type="submit" className="primary" disabled={busy || (kind !== 'bundled' && !url.trim()) || (!changed && !key.trim())}>
         {t('search.save')}
       </button>
     </form>

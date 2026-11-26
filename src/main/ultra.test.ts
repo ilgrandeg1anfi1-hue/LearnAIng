@@ -255,6 +255,17 @@ describe('ultra: budgets with a fake provider', () => {
 })
 
 describe('ultra: cancel and resume', () => {
+  it('cancelled during a search: the time it took is saved, so a resume does not get it back', async () => {
+    const f = fake()
+    f.deps.search = (_q, _n, signal) =>
+      new Promise((_, reject) => {
+        setTimeout(() => f.controller.abort(), 300)
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    await expect(ultra('Perché le api sono importanti?', LIMITS, f.deps)).rejects.toThrow()
+    expect(f.spent.at(-1)!.ms).toBeGreaterThanOrEqual(290)
+  })
+
   it('cancelled: rejects, and no search, page or model call starts afterwards', async () => {
     const f: ReturnType<typeof fake> = fake({
       delay: 2,

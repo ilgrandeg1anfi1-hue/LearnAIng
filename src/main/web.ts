@@ -6,6 +6,7 @@ import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
+import { pipeline } from 'node:stream'
 import type { Worker } from 'node:worker_threads'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import { isPublicAddress } from './security'
@@ -81,8 +82,10 @@ async function readBody(res: IncomingMessage, max: number): Promise<Buffer> {
   const declared = Number(res.headers['content-length'])
   if (declared > max && !res.headers['content-encoding']) throw new WebError('tooBig')
   const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase()
-  const stream =
-    encoding === 'gzip' ? res.pipe(createGunzip()) : encoding === 'br' ? res.pipe(createBrotliDecompress()) : encoding === 'deflate' ? res.pipe(createInflate()) : res
+  const decompress = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : encoding === 'deflate' ? createInflate() : null
+  // pipeline, not pipe: a response cut off (timeout, Stop, dropped connection) must end the decompressor too, or the
+  // read below never settles and the whole research waits forever.
+  const stream = decompress ? pipeline(res, decompress, () => {}) : res
   const parts: Buffer[] = []
   let total = 0
   try {

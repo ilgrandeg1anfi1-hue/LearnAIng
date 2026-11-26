@@ -25,7 +25,7 @@ Stato attuale (Fase 2): finestra, preload, helper IPC validato; `src/main/store.
 | Confine | Regola |
 |---|---|
 | Renderer → main | solo via `window.api` (preload) → `ipcMain.handle` tramite `handle()`: mittente verificato + argomenti validati |
-| Main → rete | solo `fetch` verso provider configurati e URL whitelistati (risultati di ricerca / input utente), SSRF guard |
+| Main → rete | solo `fetch` verso provider configurati, motore di ricerca (SearXNG integrato su 127.0.0.1, o quello scelto in Impostazioni) e URL whitelistati (risultati di ricerca / input utente), SSRF guard |
 | Modello → app | output JSON/testo validato; il modello non chiama strumenti |
 | Mini-app → app | `postMessage` con schema fisso, validato nel renderer e nel main; nessuna rete (CSP, filtro delle richieste di sessione, WebRTC solo via proxy inesistente), nessun accesso al DOM padre o allo storage (ADR 019) |
 | Dati → disco | un solo file SQLite nella cartella dati (portable: accanto all'exe; installato: `%APPDATA%`) |
@@ -36,7 +36,7 @@ Stato attuale (Fase 2): finestra, preload, helper IPC validato; `src/main/store.
 3. Router modelli a regole sui metadati dei modelli; override manuale per chat e per fase → [ADR 020](decisions/020-export-import-e-modello-per-fase.md).
 4. RAG con FTS5/BM25, niente vector DB → [ADR 003](decisions/003-no-vector-db.md).
 5. Verifica deterministica: ogni citazione include testo verbatim controllato come sottostringa normalizzata della fonte; se non combacia → "non verificata" → [ADR 017](decisions/017-verifica-delle-affermazioni.md).
-6. Ricerca web: `SearchProvider` con adapter a chiave (Brave/Tavily) e SearXNG. Niente scraping dei motori.
+6. Ricerca web: `SearchProvider` con adapter a chiave (Brave) e SearXNG. Il nostro codice non fa scraping dei motori: lo fa SearXNG, un programma separato, incluso nell'app e avviato dal main su 127.0.0.1 (`src/main/searxng.ts`) → [ADR 021](decisions/021-searxng-integrato.md).
 7. Ultra: ciclo iterativo con budget (iterazioni, fonti, token, costo, tempo), annullabile, stato salvato a ogni iterazione.
 8. Export `.learnaing` = `VACUUM INTO` senza chiavi; import = validazione di schema e versione + merge (`src/main/backup.ts`) → [ADR 004](decisions/004-formato-export.md), [ADR 020](decisions/020-export-import-e-modello-per-fase.md).
 9. Portable: dati accanto all'exe (`PORTABLE_EXECUTABLE_DIR`); DPAPI lega le chiavi all'utente Windows.
@@ -45,4 +45,5 @@ Stato attuale (Fase 2): finestra, preload, helper IPC validato; `src/main/store.
 - Runtime: `react`, `react-dom`; `node:sqlite` (integrato); `pdfjs-dist`, `mammoth`, `@mozilla/readability` + `linkedom`, `marked` + `dompurify` (dalle fasi che li usano), `katex` (solo output MathML + `mhchem`, ADR 013).
 - Dev: `electron`, `electron-vite`, `vite`, `@vitejs/plugin-react`, `electron-builder`, `typescript`, `vitest`, `@playwright/test`, `eslint` (+ `@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`), `@types/*`, `chart.js` (impacchettato come testo nel main e servito solo alle mini-app, ADR 019).
 - Asset: font Inter (OFL) incluso come file in `src/renderer/src/fonts/`, non come pacchetto.
+- Bundle del motore di ricerca (ADR 021, non pacchetti npm): Python embeddable ufficiale, SearXNG (AGPL-3.0, processo separato) e le sue dipendenze Python fissate con hash in `scripts/searxng/requirements.lock`; costruito in `vendor/searxng` da `npm run searxng`.
 - Esclusi: SDK dei provider AI, LangChain e simili, vector DB, librerie di stato/i18n (i18n = dizionari JSON + `t()`).

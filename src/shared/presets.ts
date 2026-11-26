@@ -16,3 +16,10 @@ export const searchPresets: Record<SearchKind, { name: string; base_url: string 
   searxng: { name: 'SearXNG', base_url: 'http://127.0.0.1:8888' },
   brave: { name: 'Brave Search API', base_url: 'https://api.search.brave.com/res/v1' }
 }
+
+/**
+ * The SearXNG address versions before the built-in engine (ADR 021) pre-filled: often saved with no server behind it,
+ * but possibly the user's own SearXNG. Never replaced by the app: the user is told, and chooses.
+ */
+export const isOldSearxngDefault = (engine: { kind: string; base_url: string } | null): boolean =>
+  engine?.kind === 'searxng' && ['http://127.0.0.1:8888', 'http://localhost:8888'].includes(engine.base_url.replace(/\/+$/, ''))

@@ -100,7 +100,7 @@ export function isApiKey(v: unknown): v is string {
   return typeof v === 'string' && /^[\x21-\x7e]{1,1000}$/.test(v)
 }
 
-const isCount = (v: unknown) => v === null || (Number.isSafeInteger(v) && (v as number) > 0)
+export const isCount = (v: unknown) => v === null || (Number.isSafeInteger(v) && (v as number) > 0)
 const isCost = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1e6)
 
 /** Exactly the editable model metadata; null = unknown. */

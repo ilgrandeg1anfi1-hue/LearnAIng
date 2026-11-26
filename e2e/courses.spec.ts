@@ -120,6 +120,22 @@ test('a study course: outline from the goal, topic chats with the course as cont
   await app.close()
 })
 
+test('a course still being written does not pull the user back to it once they went elsewhere', async () => {
+  const { app, win } = await launch(test.info().outputPath('data'))
+  await addMockProvider(win, mock.url)
+  await courses(win).getByRole('button', { name: it['course.new'] }).click()
+  const form = page(win, it['course.new'])
+  await form.getByLabel(it['course.titleLabel']).fill('Fisica')
+  await form.getByLabel(it['course.goalLabel']).fill('LENTO')
+  await form.getByRole('button', { name: it['course.create'] }).click()
+  await win.getByRole('button', { name: it['chat.new'], exact: true }).click()
+  await expect(courses(win).getByRole('button', { name: /Fisica/ })).toBeVisible() // created meanwhile
+  await win.waitForTimeout(300)
+  await expect(page(win, 'Fisica')).toHaveCount(0)
+  await expect(win.getByRole('textbox', { name: it['composer.label'] })).toBeVisible()
+  await app.close()
+})
+
 test('a course needs a valid outline: an error leaves nothing behind and keeps the form', async () => {
   const { app, win } = await launch(test.info().outputPath('data'))
   // No model configured: the request fails before reaching any model.

@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { connect, ProviderError, type ChatMessage, type Connection } from './providers'
+import { connect, idleTimeout, ProviderError, type ChatMessage, type Connection } from './providers'
 import { KEY_FRAGMENT_MIN } from './security'
 
 // Mock HTTP server: each test sets `handler`; every request is recorded in `seen`.
@@ -443,5 +443,25 @@ describe('openai-compatible: a stream cut off (QA 2026-11-23)', () => {
   it('a finish reason without [DONE] is a complete answer', async () => {
     handler = (_req, res) => events(res, [delta('ok'), { choices: [{ delta: {}, finish_reason: 'stop' }] }])
     expect(await collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).toBe('ok')
+  })
+})
+
+describe('idleTimeout', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('fires only after a silence as long as the limit, however long the output goes on', () => {
+    vi.useFakeTimers()
+    const idle = idleTimeout(1_000)
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(900)
+      idle.touch() // a delta
+    }
+    expect(idle.signal.aborted).toBe(false) // 9 s of output, never 1 s of silence
+    vi.advanceTimersByTime(1_000)
+    expect(idle.signal.aborted).toBe(true)
+    const done = idleTimeout(1_000)
+    done.clear()
+    vi.advanceTimersByTime(5_000)
+    expect(done.signal.aborted).toBe(false)
   })
 })

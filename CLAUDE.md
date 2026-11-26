@@ -20,9 +20,12 @@ App desktop Windows per ricerca approfondita verificata e apprendimento interatt
 | `npm run test:e2e` | build + E2E Playwright su Electron |
 | `npm run dist` | build + exe NSIS e portable in `dist/` |
 | `npm run dist:local` | build + solo exe portable (temporaneo: NSIS bloccato in locale da Smart App Control finché manca la firma) |
+| `npm run searxng` | costruisce `vendor/searxng` (Python embeddable + SearXNG + wheel con hash, ADR 021); già incluso negli script `dist*` |
 | `npm run check:sqlite` | verifica `node:sqlite` + FTS5 nel Node di Electron |
 
 Prova manuale con modelli e web reali (mai in CI): `REAL_DATA=<copia della cartella dati> REAL_MODE=chat|normal|deep REAL_Q="..." npx playwright test real-research`. La copia deve contenere `learnaing.db` **e** `Local State` (lì sta la chiave di `safeStorage`: senza, le chiavi API non si decifrano e "Automatico" ripiega sui modelli locali senza chiave). Cancellare la copia dopo l'uso.
+
+Prova dal vivo del SearXNG integrato (web reale, modello mock; mai in CI): `npm run searxng && npm run build && SEARXNG_LIVE=1 npx playwright test searxng`. Aggiornare SearXNG o Python: procedura in `docs/decisions/021-searxng-integrato.md`.
 
 Verifica di fine fase: `npm run lint && npm test && npm run test:e2e && npm run dist`.
 Temporaneo, finché non arriva la firma digitale: in locale l'ultimo passo è `npm run dist:local`; NSIS + portable si costruiscono in CI (`release.yml`). Vedi `docs/PROGRESS.md`.

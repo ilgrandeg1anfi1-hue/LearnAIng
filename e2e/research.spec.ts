@@ -278,3 +278,34 @@ test('Automatica: a news question searches the web by itself; a failed search st
   expect(mock.requests.filter((r) => r.system !== undefined).at(-1)?.system).toContain('No web search was possible')
   await app.close()
 })
+
+test('upgrade from 1.0.0 with SearXNG at the old pre-filled 127.0.0.1:8888: kept, explained, never replaced by the app', async () => {
+  const dir = test.info().outputPath('dati')
+  let { app, win } = await launch(dir)
+  await addMockProvider(win, mock.url)
+  await app.close()
+  // What 1.0.0 left behind (schema 13): the address its form pre-filled, saved. Nothing listens there in this test.
+  const old = 'http://127.0.0.1:8888'
+  let db = new DatabaseSync(join(dir, 'learnaing.db'))
+  db.prepare('INSERT INTO search_engine (id, kind, base_url) VALUES (1, ?, ?)').run('searxng', old)
+  db.exec('PRAGMA user_version = 13')
+  db.close()
+  ;({ app, win } = await launch(dir))
+
+  await win.getByRole('button', { name: it['settings.open'], exact: true }).click()
+  const form = win.getByRole('form', { name: it['search.title'] })
+  await expect(form.getByRole('status')).toContainText(old)
+  await expect(form).toContainText(it['search.oldDefaultNote'])
+  await win.getByRole('button', { name: it['settings.back'] }).click()
+
+  await win.getByRole('radio', { name: it['mode.normal'], exact: true }).check()
+  await send(win, 'Perché le api sono importanti?')
+  const alert = win.getByRole('alert')
+  await expect(alert).toContainText(translate('it', 'search.oldDefault', { url: old, detail: '' }).split(' ()')[0])
+  await expect(alert).toContainText('«SearXNG integrato»')
+  await app.close()
+  db = new DatabaseSync(join(dir, 'learnaing.db'), { readOnly: true })
+  expect(db.prepare('SELECT kind, base_url FROM search_engine').all()).toEqual([{ kind: 'searxng', base_url: old }])
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
+  db.close()
+})

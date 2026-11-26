@@ -150,12 +150,12 @@ Nessuno critico o alto. Restano aperti per scelta: richiedono decisioni di prodo
   - "in detail" in inglese.
   - Sono euristiche a parole chiave (ADR 016): vanno ritarate su domande reali, insieme alla prova dal vivo già prevista per la Fase 4.5.
 - **#16** Una risposta di una riga con `\r\n` letterali viene riformattata dall'euristica del doppio escape. Lo stesso vale per un percorso Windows con `\n`.
-- **#70** Un'opzione sbagliata senza feedback è accettata nel piano. La lezione mostra "Sbagliato" senza spiegazione, mentre l'ADR 019 promette il feedback su ogni opzione sbagliata.
-- **#80, #86** DB danneggiato a mano:
+- ~~**#70**~~ (risolto il 2026-11-26: quiz scartato dal piano, lezioni salvate invariate) Un'opzione sbagliata senza feedback è accettata nel piano. La lezione mostra "Sbagliato" senza spiegazione, mentre l'ADR 019 promette il feedback su ogni opzione sbagliata.
+- ~~**#80, #86**~~ (risolti il 2026-11-26: spesa illeggibile = budget esaurito; limiti illeggibili → run `failed`) DB danneggiato a mano:
   - colonna `used` di Ultra illeggibile → budget azzerato;
   - colonna `limits` illeggibile → `openUltraRun` lancia a ogni apertura della chat.
 - **#84** Il VACUUM una tantum va perso se la prima apertura si interrompe dopo le migrazioni.
-- **#92** `e2e/portable.spec.ts` non prova ciò che dichiara: su un profilo nuovo senza provider, Invio non invia nulla.
+- ~~**#92**~~ (risolto in 1.0.0) `e2e/portable.spec.ts` non prova ciò che dichiara: su un profilo nuovo senza provider, Invio non invia nulla.
 
 **Bassi (51), per area**
 - Web (#14, #17, #19–#22):

@@ -2,6 +2,36 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 
+## [Non rilasciato]
+
+### Aggiunto
+- **SearXNG integrato** (ADR 021): LearnAIng include SearXNG con il suo Python e lo avvia da solo su questo PC (solo `127.0.0.1`, porta casuale), quindi Ricerca, Ricerca profonda e Conoscenza Ultra funzionano subito, senza Docker, WSL, Python o chiavi. Il motore parte all'apertura dell'app, viene riavviato se si blocca o va in crash e si chiude con l'app. È il motore predefinito in Impostazioni → Ricerca web; un tuo SearXNG resta selezionabile.
+
+### Corretto
+- "Impossibile contattare il motore di ricerca (… ECONNREFUSED 127.0.0.1:8888)": chi aveva salvato il vecchio indirizzo SearXNG precompilato lo ritrova com'era (potrebbe essere un suo server); se non risponde, l'errore spiega il motivo e indica "SearXNG integrato" in Impostazioni → Ricerca web.
+- "Interrompi" mentre SearXNG integrato sta ancora partendo ferma subito la ricerca (prima aspettava fino a 60 s); dopo un avvio fallito le ricerche successive falliscono subito per 30 s invece di riprovare ognuna per 60 s.
+- Una risposta del motore di ricerca interrotta a metà è trattata come errore di rete (riavvio del motore integrato, ripiego di Automatica) invece di un errore tecnico in inglese.
+- Ricerche: una richiesta al modello che sta ancora scrivendo non viene più tagliata dopo 180/300 s (un report lungo da un modello locale lento falliva e si perdeva tutto); il limite vale ora per il silenzio, primo token compreso. Restano i limiti complessivi.
+- Ricerche: una pagina raggiunta con un redirect non viene letta due volte (fonte duplicata, anche alla ripresa di Conoscenza Ultra).
+- Conoscenza Ultra: il tempo passato a cercare e leggere prima di "Interrompi" resta contato; una run nuova nella stessa chat sostituisce quella interrotta (prima ricompariva dopo o restava irraggiungibile); una spesa illeggibile nel DB vale come budget esaurito (prima come zero); limiti illeggibili chiudono la run come fallita invece di impedire l'apertura della chat (QA #80, #86).
+- Lezioni interattive: un quiz con un'opzione sbagliata senza spiegazione viene scartato, come promesso dall'ADR 019 (QA #70); le lezioni già salvate si aprono come prima.
+- Mentre il modello ragiona (`<think>`) la risposta mostra l'indicatore di attesa invece di una bolla vuota.
+- Creazione di un percorso: se nel frattempo apri un'altra vista, a fine generazione non vieni riportato al percorso.
+- Automatica: l'avviso di ricerca non riuscita indica anche il motore non disponibile, non solo "nessuna pagina utilizzabile".
+- Versione portable in una cartella di sola lettura: l'errore "Impossibile aprire il database" ora compare anche quando un'altra copia di LearnAIng è già aperta (prima l'app si chiudeva senza dire nulla).
+
+### Sicurezza (audit finale, `docs/FINAL_SECURITY_AUDIT.md`)
+- Una pagina web con corpo compresso (gzip, br, deflate) che si interrompe a metà non blocca più la ricerca per sempre: timeout e "Interrompi" la chiudono (prima la chat restava "occupata" fino al riavvio).
+- Import: un file `.learnaing` non può più allargare il budget di Conoscenza Ultra (spesa negativa o checkpoint con iterazioni negative vengono rifiutati) né far usare ad "Automatico" modelli scelti dal file: i modelli che aggiunge entrano disabilitati e non verificati, con il contesto solo se valido e i prezzi sempre sconosciuti (un prezzo 0 nel file non può più far sembrare gratuito un modello a pagamento né far stimare 0 $ a Conoscenza Ultra; i modelli già presenti tengono i propri prezzi); provider e motore di ricerca passano dagli stessi controlli delle impostazioni.
+- Chat con documenti: se il modello locale fallisce (anche per un errore del server), i documenti non passano più al cloud dal messaggio successivo; il modello locale viene riprovato. Per usare il cloud con i documenti si sceglie un modello cloud per la chat.
+
+### Sicurezza e privacy (2026-11-26)
+- SearXNG integrato: tolti i motori che scrivevano la query in chiaro nella cache su disco (`europepmc`, `duckduckgo web`, `metacrawler`, `zoo search`), anche tramite `!bang`.
+
+### Documentazione
+- `docs/SECURITY.md`: rischio noto (non risolto) della zip bomb DOCX fuori dall'heap del worker.
+- ADR 014 (filtro di pertinenza dopo QA-010), ADR 021 (migrazione 14, porta, cache), PRIVACY, SECURITY, ARCHITECTURE allineati al codice.
+
 ## [1.0.0] - 2026-11-24
 Prima versione stabile (Fase 8 — Dati e rilascio, ADR 020).
 

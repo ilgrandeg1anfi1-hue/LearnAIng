@@ -278,3 +278,20 @@ function perMillion(v: unknown): number | undefined {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 1e10) / 1e4 : undefined
 }
+
+/**
+ * Aborts after `ms` without any output: a request that hangs is cut off, one that is still writing (a long report from
+ * a slow local model) is not. `touch()` on every delta; `clear()` when the request ends.
+ */
+export function idleTimeout(ms: number): { signal: AbortSignal; touch: () => void; clear: () => void } {
+  const controller = new AbortController()
+  let timer = setTimeout(() => controller.abort(), ms)
+  return {
+    signal: controller.signal,
+    touch: () => {
+      clearTimeout(timer)
+      if (!controller.signal.aborted) timer = setTimeout(() => controller.abort(), ms)
+    },
+    clear: () => clearTimeout(timer)
+  }
+}

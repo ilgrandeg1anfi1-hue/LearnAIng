@@ -8,7 +8,7 @@ The app makes network requests only in the cases below. Each one follows from so
 
 - **AI providers** (OpenAI, Anthropic, OpenRouter, Ollama, LM Studio, or an endpoint you add): the chat history, document excerpts and, during research, the question, notes from earlier sources and page text. Model checks send a fixed short phrase; the model list is requested from the provider. The provider's privacy policy applies.
 - **Query rewrite in chats with documents:** before searching your documents, the model receives your question and the last six messages of the chat (up to 600 characters each), to write search keywords. Without documents this does not happen.
-- **Web search:** research sends search queries, written by the model from your question, to the search engine you chose: Brave Search API (with your key, over https only) or SearXNG (a server you run; the default address is on this PC).
+- **Web search:** research sends search queries, written by the model from your question, to the search engine you chose: Brave Search API (with your key, over https only) or SearXNG. By default this is the SearXNG built into LearnAIng: it runs on this PC (127.0.0.1 only, while the app is open) and forwards each query to public search engines such as Google, Bing, DuckDuckGo and Wikipedia, which see your IP address and the query, as when you search in a browser. Some of them forbid automated queries in their terms and may answer with a CAPTCHA or a temporary block. Its caches stay in the `searxng` folder inside the data folder: cookies and tokens of the search engines, never your queries in readable form (at most a hash keyed with a secret that changes at every start); they are emptied every time it starts. You can choose your own SearXNG server instead (Settings → Web search).
 - **Web pages:** research downloads the public pages found by search, and up to three URLs written in your question. Each site sees your IP address and a User-Agent that contains "LearnAIng". No cookies are sent or stored. These requests do not use the system proxy.
 - **Local servers:** "Find local servers" only checks 127.0.0.1 on the default ports of Ollama (11434) and LM Studio (1234). Nothing leaves the PC.
 - **Links:** a web link opens in your browser only after you confirm the host and address shown.
@@ -19,10 +19,9 @@ A provider or search endpoint can use `http://`, for example a server on your ne
 
 ## "Automatic" in chats with documents
 
-In a chat with documents, "Automatic" uses only local models (on this PC or your private network) as long as one is usable, and never falls back to cloud providers. The query rewrite follows the same rule. Without a usable local model, the usual order applies (cloud models first). A model chosen by hand for a chat is always used.
+In a chat with documents, "Automatic" uses only local models (on this PC or your private network) as long as one is enabled, and never falls back to cloud providers. The query rewrite follows the same rule. With no local model enabled, the usual order applies (cloud models first). A model chosen by hand for a chat is always used: choosing a cloud model for the chat is how you send its documents to the cloud.
 
-- If the local model fails with a model error (model not found, empty or invalid answer), it is excluded, and from the next message the usual order applies again.
-- If the local server is down (network error), the model stays selected and the message fails. Nothing is sent to the cloud: start the server, or choose a model for the chat.
+- If the local model fails (model not found, server error, empty or invalid answer, server down), the message fails and nothing is sent to the cloud. A local model that failed is tried again on the next message, after the local models that work. Start or fix the local server, or choose a model for the chat.
 
 ## Local storage
 
@@ -38,7 +37,7 @@ API keys are encrypted with Windows DPAPI (Electron `safeStorage`). The key is t
 
 ## Deleting
 
-Deleting a chat or a document removes its text from the database and overwrites the freed space in the file with zeros (`secure_delete`). The search index is compacted too. When the app is updated, the database is compacted once (`VACUUM`).
+Deleting a chat or a document removes its text from the database and overwrites the freed space in the file with zeros (`secure_delete`). The search index is compacted too. A database created by a version older than 0.3 is compacted once (`VACUUM`) when the app is updated.
 
 Limits: the temporary journal file and disk blocks freed by NTFS can keep copies until they are overwritten. This is not a secure erase of the disk.
 

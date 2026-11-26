@@ -453,7 +453,10 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     }
   } catch (e) {
     const s = stopOf(e)
-    if (!s) throw e
+    if (!s) {
+      save() // stopped or failed during a search or a page read too: the time spent so far stays spent
+      throw e
+    }
     stop = s.reason
   }
   save()

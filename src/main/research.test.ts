@@ -640,4 +640,13 @@ describe('QA 2026-11-23 regressions', () => {
     )
     expect(taken.map((p) => p.url)).toEqual(['https://news.test/a?utm_source=x&id=2', 'https://news.test/a?id=3'])
   })
+
+  it('the Reader drops a result that redirects to a page already read: no duplicate source', async () => {
+    const moved: Record<string, string> = { 'https://old.test/a': 'https://new.test/a', 'https://short.test/x': 'https://new.test/a' }
+    const reader = new Reader({ search: async () => [], read: async (url) => ({ url: moved[url] ?? url, title: '', text: 'testo' }), signal: new AbortController().signal }, 10)
+    const first = await reader.read([{ url: 'https://new.test/a', title: '' }], 5, () => {})
+    const later = await reader.read(['https://old.test/a', 'https://short.test/x', 'https://other.test/b'].map((url) => ({ url, title: '' })), 5, () => {})
+    expect(first.map((p) => p.url)).toEqual(['https://new.test/a'])
+    expect(later.map((p) => p.url)).toEqual(['https://other.test/b'])
+  })
 })

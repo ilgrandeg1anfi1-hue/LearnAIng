@@ -13,7 +13,7 @@ Stato: tre modalità distinte (Chat, Ricerca, Ricerca profonda) e azioni di stud
 
 ## Tempi e UX
 5. ~~**Report lento senza avanzamento.**~~ — Ricerca veloce: risposta in streaming (primo testo a ~2,5 s dal vivo). Ricerca profonda: il report resta JSON senza streaming (90–120 s con modelli lenti, per scelta: è la modalità approfondita).
-6. **SearXNG va avviato a mano.** Nella Ricerca veloce l'errore arriva subito (nessuna chiamata al modello prima della ricerca); nella profonda dopo la pianificazione.
+6. ~~**SearXNG va avviato a mano.**~~ — risolto il 2026-11-24: SearXNG è incluso nell'app e parte da solo (ADR 021).
 7. **Timeout per chiamata uguale per ogni fase**: invariato.
 8. ~~**Dopo "Interrompi", il worker Readability resta attivo fino a 15 s.**~~ — risolto il 2026-11-23 (QA-011).
 9. **Finestre strette**: il suggerimento sotto il composer è nascosto. Invariato; i nomi delle modalità sono più lunghi ("Ricerca profonda"), il test di layout passa a tutte le misure.

@@ -3,8 +3,8 @@
 import { copyFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import { migrate, migrations, transaction } from './store'
-import { isSetting, needsConfirmation } from './security'
+import { isState, isUsed, migrate, migrations, transaction } from './store'
+import { isCount, isProviderInput, isSearchInput, isSetting, needsConfirmation } from './security'
 import { isUltraLimits } from '../shared/ultra'
 
 /** PRAGMA application_id of an export ("LAIG"): any other SQLite file is refused before its tables are read. */
@@ -141,14 +141,18 @@ export function importData(db: DatabaseSync, file: string, workDir: string, trus
     try {
       migrate(imp) // an export of an older version gets this app's schema
       // Unreadable limits would make the run's chat fail to open (store.ts toRun): refused like any damaged value.
-      for (const { limits } of imp.prepare('SELECT limits FROM ultra_runs').all() as { limits: string }[]) {
-        let parsed: unknown
+      // Spending and checkpoint decide how much a resumed run may still spend: anything the app would not write is refused.
+      const parse = (text: string | null): unknown => {
         try {
-          parsed = JSON.parse(limits)
+          return text === null ? null : JSON.parse(text)
         } catch {
-          parsed = null
+          return undefined
         }
-        if (!isUltraLimits(parsed)) throw new ImportError('damaged', 'ultra limits')
+      }
+      for (const run of imp.prepare('SELECT limits, used, state FROM ultra_runs').all() as { limits: string; used: string; state: string | null }[]) {
+        if (!isUltraLimits(parse(run.limits))) throw new ImportError('damaged', 'ultra limits')
+        if (!isUsed(parse(run.used))) throw new ImportError('damaged', 'ultra used')
+        if (run.state !== null && !isState(parse(run.state))) throw new ImportError('damaged', 'ultra state')
       }
       imp.exec("UPDATE ultra_runs SET status = 'interrupted' WHERE status = 'running'") // nothing runs it here
     } finally {
@@ -173,20 +177,26 @@ function merge(db: DatabaseSync, trusted: Trusted): Imported {
   db.exec(`DELETE FROM imp.courses AS c WHERE ${sameCourse}`)
   db.exec('DELETE FROM imp.chats AS c WHERE EXISTS (SELECT 1 FROM main.chats m WHERE m.title = c.title AND m.created_at = c.created_at)')
 
-  // Providers and models: reuse the local one with the same endpoint (and model name), else add it.
+  // Providers and models: reuse the local one with the same endpoint (and model name), else add it. Rows are checked
+  // like the same input from the app's own settings (isProviderInput, model metadata).
   const models = new Map<number, number>()
   const providers = db.prepare('SELECT * FROM imp.providers ORDER BY id').all() as { id: number; name: string; kind: string; base_url: string }[]
   for (const p of providers) {
-    if (needsConfirmation(p.base_url, trusted.providers)) continue
+    if (!isProviderInput({ name: p.name, kind: p.kind, base_url: p.base_url }) || needsConfirmation(p.base_url, trusted.providers)) continue
     const local = one(db, 'SELECT id FROM main.providers WHERE kind = ? AND base_url = ? ORDER BY id', p.kind, p.base_url)
     const providerId = Number(local ?? one(db, 'INSERT INTO main.providers (name, kind, base_url) VALUES (?, ?, ?) RETURNING id', p.name, p.kind, p.base_url))
     for (const m of db.prepare('SELECT * FROM imp.models WHERE provider_id = ? ORDER BY id').all(p.id) as Record<string, number | string | null>[]) {
-      const known = one(db, 'SELECT id FROM main.models WHERE provider_id = ? AND name = ?', providerId, m.name as string)
+      if (typeof m.name !== 'string' || !m.name || m.name.length > 200) continue
+      const known = one(db, 'SELECT id FROM main.models WHERE provider_id = ? AND name = ?', providerId, m.name)
+      // A model the file adds comes in disabled and unchecked: Automatic (router.ts) must not start using it, possibly
+      // with a key the user already gave this provider, until the user turns it on. Its prices are never taken from the
+      // file: a forged 0 would show a paid model as free and switch off Conoscenza Ultra's cost limit (unknown instead).
+      // A model already on this device keeps its own prices.
       const added = () =>
         one(
           db,
-          'INSERT INTO main.models (provider_id, name, enabled, context, cost_in, cost_out, json, checked_at, check_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-          ...[providerId, m.name, m.enabled, m.context, m.cost_in, m.cost_out, m.json, m.checked_at, m.check_error]
+          'INSERT INTO main.models (provider_id, name, enabled, context, cost_in, cost_out, json, checked_at, check_error) VALUES (?, ?, 0, ?, NULL, NULL, ?, NULL, NULL) RETURNING id',
+          ...[providerId, m.name, isCount(m.context) ? m.context : null, m.json === 0 ? 0 : 1]
         )
       models.set(m.id as number, Number(known ?? added()))
     }
@@ -195,7 +205,7 @@ function merge(db: DatabaseSync, trusted: Trusted): Imported {
   for (const [old, id] of models) db.prepare('INSERT INTO temp.import_models VALUES (?, ?)').run(old, id)
 
   const engine = db.prepare('SELECT kind, base_url FROM imp.search_engine').get() as { kind: string; base_url: string } | undefined
-  if (engine && !needsConfirmation(engine.base_url, trusted.search)) db.prepare('INSERT OR IGNORE INTO main.search_engine (id, kind, base_url) VALUES (1, ?, ?)').run(engine.kind, engine.base_url)
+  if (engine && isSearchInput({ kind: engine.kind, base_url: engine.base_url }) && !needsConfirmation(engine.base_url, trusted.search)) db.prepare('INSERT OR IGNORE INTO main.search_engine (id, kind, base_url) VALUES (1, ?, ?)').run(engine.kind, engine.base_url)
 
   // Settings already chosen here win. A phase's model pin follows its model, or is dropped with it.
   for (const { key, value } of db.prepare('SELECT key, value FROM imp.settings ORDER BY rowid').all() as { key: string; value: string }[]) {

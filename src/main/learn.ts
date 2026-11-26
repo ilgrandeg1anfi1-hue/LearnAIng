@@ -147,6 +147,8 @@ export function toPlan(v: unknown): Pick<Lesson, 'title' | 'goal' | 'steps'> | u
   const steps = v.steps
     .slice(0, STEPS_MAX)
     .map(toStep)
+    // A new quiz must say why each wrong option is wrong (ADR 019); lessons saved before this rule still load (toLesson).
+    .filter((s) => s?.kind !== 'quiz' || s.choices.every((c) => c.correct || c.feedback))
     .filter((s): s is Step => s !== undefined && (!isAppStep(s) || ++apps <= APPS_MAX))
   if (!title || steps.length < STEPS_MIN) return undefined
   return { title, goal: text(v.goal, GOAL_MAX), steps }

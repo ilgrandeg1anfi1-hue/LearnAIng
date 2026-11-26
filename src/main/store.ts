@@ -247,7 +247,10 @@ export const migrations = [
      right INTEGER NOT NULL DEFAULT 0,
      wrong INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (message_id, step)
-   );`
+   );`,
+  // 14: nothing. Pre-release builds deleted the old pre-filled SearXNG address (127.0.0.1:8888) here; it may be the
+  // user's own server, so it now stays, and the app explains it instead (isOldSearxngDefault, ADR 021).
+  `SELECT 1;`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -793,13 +796,18 @@ const json = (text: string | null): unknown => {
     return null
   }
 }
-const isUsed = (v: unknown): v is Used =>
-  typeof v === 'object' && v !== null && (['tokens', 'micros', 'ms', 'calls'] as const).every((k) => Number.isFinite((v as Record<string, unknown>)[k]))
+// Spending is never negative: a negative value (an imported or edited run) would widen every budget past its limit.
+export const isUsed = (v: unknown): v is Used =>
+  typeof v === 'object' &&
+  v !== null &&
+  (['tokens', 'micros', 'ms', 'calls'] as const).every((k) => Number.isFinite((v as Record<string, unknown>)[k]) && ((v as Record<string, number>)[k]) >= 0)
 // The checkpoint is our own JSON: checked for the arrays the engine walks, so a damaged one is dropped, never half-used.
-const isState = (v: unknown): v is UltraState =>
+// A negative iteration count would allow more iterations than the limit.
+export const isState = (v: unknown): v is UltraState =>
   typeof v === 'object' &&
   v !== null &&
   Number.isInteger((v as UltraState).iteration) &&
+  (v as UltraState).iteration >= 0 &&
   (['queries', 'gaps', 'sources', 'pages', 'visited'] as const).every((k) => Array.isArray((v as UltraState)[k])) &&
   (v as UltraState).sources.length === (v as UltraState).pages.length
 
@@ -808,11 +816,16 @@ function toRun(r: UltraRow): UltraRun {
   const state = json(r.state)
   const used = json(r.used)
   if (!isUltraLimits(limits)) throw new Error(`Unreadable limits of run ${r.id}`)
-  return { ...r, limits, state: isState(state) ? state : null, used: isUsed(used) ? used : NO_USE }
+  // Unreadable spending (a damaged or edited database) counts as every budget spent: a resume never spends it again.
+  const spentAll: Used = { tokens: limits.tokens, micros: Math.round(limits.cost * 1e6), ms: limits.minutes * 60_000, calls: 0 }
+  return { ...r, limits, state: isState(state) ? state : null, used: isUsed(used) ? used : spentAll }
 }
 
 export function createUltraRun(db: DatabaseSync, chatId: number, question: string, limits: UltraLimits): UltraRun {
   const now = Date.now()
+  // One open run per chat (its panel shows one): a new run replaces the one left interrupted, which would otherwise
+  // come back after it or stay out of reach.
+  db.prepare("UPDATE ultra_runs SET status = 'cancelled', updated_at = ? WHERE chat_id = ? AND status = 'interrupted'").run(now, chatId)
   const row = db
     .prepare("INSERT INTO ultra_runs (chat_id, question, limits, status, used, created_at, updated_at) VALUES (?, ?, ?, 'running', ?, ?, ?) RETURNING *")
     .get(chatId, question, JSON.stringify(limits), JSON.stringify(NO_USE), now, now) as UltraRow
@@ -827,7 +840,14 @@ export function getUltraRun(db: DatabaseSync, id: number): UltraRun | undefined 
 /** The chat's latest run still to finish (running or interrupted), for its panel. */
 export function openUltraRun(db: DatabaseSync, chatId: number): UltraRun | undefined {
   const row = db.prepare("SELECT * FROM ultra_runs WHERE chat_id = ? AND status IN ('running', 'interrupted') ORDER BY id DESC LIMIT 1").get(chatId) as UltraRow | undefined
-  return row && toRun(row)
+  if (!row) return undefined
+  try {
+    return toRun(row)
+  } catch (e) {
+    // Unreadable limits (a damaged database): the run cannot go on, and must not keep its chat from opening.
+    setUltraStatus(db, row.id, 'failed', (e as Error).message)
+    return undefined
+  }
 }
 
 /** The checkpoint of an iteration, with the spending it includes. */

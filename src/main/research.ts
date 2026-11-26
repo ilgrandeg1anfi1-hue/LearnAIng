@@ -577,6 +577,12 @@ export class Reader {
         try {
           const page = await this.deps.read(r.url)
           if (!page.text.trim()) return undefined
+          // Redirected (a moved page, a short link): the page it landed on is read once too.
+          const landed = key(page.url)
+          if (landed !== key(r.url)) {
+            if (this.seen.has(landed)) return undefined
+            this.seen.add(landed)
+          }
           onRead()
           return { ...page, title: (page.title || r.title || host(page.url)).slice(0, 300) }
         } catch {

@@ -1,0 +1,33 @@
+# SearXNG settings of the copy shipped with LearnAIng (ADR 021). The secret key comes from the environment (SEARXNG_SECRET,
+# new at every start, src/main/searxng.ts); address and port are not read from here: launcher/learnaing_searxng.py binds
+# 127.0.0.1 on a port the system picks.
+use_default_settings:
+  engines:
+    # Engines that keep the query as it is in their on-disk cache key (<data>/searxng/sxng_cache_*.db) instead of
+    # hashing it: off here, even through a !bang, so no query is ever written to disk (ADR 021). Recheck when updating.
+    remove:
+      - europepmc
+      - duckduckgo web
+      - metacrawler
+      - zoo search
+
+general:
+  instance_name: LearnAIng
+  # Wikipedia, Wikidata and OpenStreetMap refuse to start without a contact (Wikimedia User-Agent policy): the project page.
+  contact_url: https://github.com/ilgrandeg1anfi1-hue/LearnAIng
+  enable_metrics: false
+
+server:
+  # One local user: no bot detection (it would also need Valkey), no public instance, no image proxy.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  # LearnAIng reads results as JSON (src/main/search.ts); without it SearXNG answers 403.
+  formats:
+    - html
+    - json
+
+valkey:
+  url: false

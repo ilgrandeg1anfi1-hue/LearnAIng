@@ -171,6 +171,21 @@ describe('fetchPage limits', () => {
     await expect(fetchPage(`http://public.test:${port}/`, opts)).rejects.toMatchObject({ code: 'status' })
   })
 
+  // pipe() never ended the decompressor when the response was cut off: the read, and the whole research, hung forever.
+  it.each(['gzip', 'br', 'deflate'])('stops when the signal fires in the middle of a %s body that stalls', async (encoding) => {
+    const { brotliCompressSync, deflateSync } = await import('node:zlib')
+    const body = Buffer.alloc(100_000, 'a')
+    const packed = encoding === 'gzip' ? gzipSync(body) : encoding === 'br' ? brotliCompressSync(body) : deflateSync(body)
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': encoding })
+      res.write(packed.subarray(0, 20)) // then silence, connection left open
+    }
+    const controller = new AbortController()
+    const p = fetchPage(`http://public.test:${port}/`, { ...opts, signal: controller.signal })
+    setTimeout(() => controller.abort(), 100)
+    await expect(p).rejects.toThrow()
+  }, 3000)
+
   it('stops when the signal fires (a server that never answers)', async () => {
     handler = () => {}
     const controller = new AbortController()

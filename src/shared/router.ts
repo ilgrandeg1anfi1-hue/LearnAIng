@@ -40,24 +40,26 @@ const unchecked = (m: Routable) => Number(m.checked_at === null)
  * model was chosen over fifty unchecked large ones (ADR 014). Then models that answered their last check come before unchecked ones, then cloud before local,
  * then highest price, then largest context (price as the proxy for capability).
  * Ties keep registry order.
- * `hasDocuments` (chat with private documents): while a usable local model exists, only local models are candidates,
- * so history and excerpts never reach the cloud. Without one, the rules above apply unchanged.
+ * `hasDocuments` (chat with private documents): while a local model is enabled, only local models are candidates, so
+ * history and excerpts never reach the cloud. A local model that failed its last check is still tried (after the ones
+ * that work) instead: a failure of the local server (a 5xx) must not send the documents to the cloud without the
+ * user's choice (a cloud model chosen for the chat). With no local model enabled, the rules above apply unchanged.
  */
 export function ranked<T extends Routable>(models: T[], phase: Phase, hasDocuments = false): T[] {
   const rule: Rule = rules[phase]
-  const fit = models.filter(
-    (m) =>
-      m.enabled && m.check_error === null && (!rule.minContext || m.context === null || m.context >= rule.minContext)
-  )
-  const local = fit.filter((m) => m.local)
-  return (hasDocuments && local.length ? local : fit).sort(
-    (a, b) =>
-      compare(Number(looksSmall(a.name)), Number(looksSmall(b.name))) ||
-      compare(unchecked(a), unchecked(b)) ||
-      compare(Number(a.local), Number(b.local)) ||
-      compare(price(b) ?? -1, price(a) ?? -1) ||
-      compare(b.context ?? 0, a.context ?? 0)
-  )
+  const fits = (m: T) => m.enabled && (!rule.minContext || m.context === null || m.context >= rule.minContext)
+  const keepLocal = hasDocuments && models.some((m) => m.enabled && m.local)
+  return models
+    .filter((m) => fits(m) && (keepLocal ? m.local : m.check_error === null))
+    .sort(
+      (a, b) =>
+        compare(Number(a.check_error !== null), Number(b.check_error !== null)) ||
+        compare(Number(looksSmall(a.name)), Number(looksSmall(b.name))) ||
+        compare(unchecked(a), unchecked(b)) ||
+        compare(Number(a.local), Number(b.local)) ||
+        compare(price(b) ?? -1, price(a) ?? -1) ||
+        compare(b.context ?? 0, a.context ?? 0)
+    )
 }
 
 /** Automatic choice: models tried in turn when one fails before writing anything. */
@@ -74,11 +76,11 @@ export const pinsOf = (settings: Partial<Record<string, string>>): Pins =>
 /**
  * Models tried in turn for a request: the chat's own model, else the phase's model from Settings, else the router's
  * first AUTO_ATTEMPTS (any usable model if none fits the phase). A model chosen by hand is used alone, as chosen.
- * `hasDocuments`: a phase's cloud model is passed over while a local model can answer, so documents stay on this PC.
+ * `hasDocuments`: a phase's cloud model is passed over while a local model is enabled, so documents stay on this PC.
  */
 export function candidates<T extends Routable & { id: number }>(enabled: T[], phase: Phase, chatPin: number | null, pins: Pins = {}, hasDocuments = false): T[] {
   const auto = ranked(enabled, phase, hasDocuments)
-  const keepLocal = hasDocuments && auto.some((m) => m.local)
+  const keepLocal = hasDocuments && enabled.some((m) => m.enabled && m.local)
   const pinned = enabled.find((m) => m.id === chatPin) ?? enabled.find((m) => m.id === pins[phase] && (m.local || !keepLocal))
   if (pinned) return [pinned]
   return (auto.length ? auto : ranked(enabled, 'chat', hasDocuments)).slice(0, AUTO_ATTEMPTS)

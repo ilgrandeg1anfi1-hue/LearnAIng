@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { isOldSearxngDefault } from '../shared/presets'
 import {
   addDocument,
   addMessage,
@@ -446,6 +447,25 @@ describe('research storage', () => {
     expect(getSearchEngine(db)).toBeNull()
   })
 
+  it('migration 14: a saved SearXNG is never replaced, not even at the old pre-filled address; that one is recognized', () => {
+    for (const [base_url, old] of [
+      ['http://127.0.0.1:8888', true],
+      ['http://localhost:8888', true],
+      ['http://127.0.0.1:8888/', true],
+      ['http://127.0.0.1:8080', false],
+      ['https://searx.example.org', false]
+    ] as const) {
+      const db = new DatabaseSync(':memory:')
+      migrate(db, migrations.slice(0, 13))
+      setSearchEngine(db, { kind: 'searxng', base_url })
+      migrate(db)
+      expect(getSearchEngine(db)).toMatchObject({ kind: 'searxng', base_url })
+      expect(isOldSearxngDefault(getSearchEngine(db)), base_url).toBe(old)
+    }
+    expect(isOldSearxngDefault(null)).toBe(false)
+    expect(isOldSearxngDefault({ kind: 'brave', base_url: 'http://127.0.0.1:8888' })).toBe(false)
+  })
+
   it('Conoscenza Ultra runs: checkpoint and spending saved apart, interrupted at startup, gone with the chat', () => {
     const db = new DatabaseSync(':memory:')
     migrate(db)
@@ -468,6 +488,29 @@ describe('research storage', () => {
     // A damaged checkpoint is dropped, not half used.
     db.prepare('UPDATE ultra_runs SET state = ? WHERE id = ?').run('{"iteration": 1, "sources": []}', run.id)
     expect(getUltraRun(db, run.id)!.state).toBeNull()
+    // Negative spending or iterations (an edited database) would widen the budgets: no checkpoint, and (QA #80) unreadable
+    // spending counts as every budget spent, never as nothing spent.
+    const spentAll = { tokens: ULTRA_DEFAULTS.tokens, micros: ULTRA_DEFAULTS.cost * 1e6, ms: ULTRA_DEFAULTS.minutes * 60_000, calls: 0 }
+    db.prepare('UPDATE ultra_runs SET used = ?, state = ? WHERE id = ?').run(JSON.stringify({ tokens: -1e9, micros: 0, ms: 0, calls: 0 }), JSON.stringify({ ...state, iteration: -5 }), run.id)
+    expect(getUltraRun(db, run.id)).toMatchObject({ used: spentAll, state: null })
+    db.prepare('UPDATE ultra_runs SET used = ? WHERE id = ?').run('not json', run.id)
+    expect(getUltraRun(db, run.id)!.used).toEqual(spentAll)
+    // QA #86: unreadable limits close the run as failed instead of failing every opening of its chat.
+    setUltraStatus(db, run.id, 'interrupted')
+    db.prepare('UPDATE ultra_runs SET limits = ? WHERE id = ?').run('{}', run.id)
+    expect(openUltraRun(db, chat.id)).toBeUndefined()
+    expect(db.prepare('SELECT status FROM ultra_runs WHERE id = ?').get(run.id)).toEqual({ status: 'failed' })
+    // A new run replaces one left interrupted in the same chat (not in others): only one is open, and it is the new one.
+    const old = createUltraRun(db, chat.id, 'Prima?', ULTRA_DEFAULTS)
+    setUltraStatus(db, old.id, 'interrupted')
+    const other = createChat(db, 'v')
+    const elsewhere = createUltraRun(db, other.id, 'Altro?', ULTRA_DEFAULTS)
+    setUltraStatus(db, elsewhere.id, 'interrupted')
+    const next = createUltraRun(db, chat.id, 'E poi?', ULTRA_DEFAULTS)
+    expect(getUltraRun(db, old.id)?.status).toBe('cancelled')
+    expect(openUltraRun(db, chat.id)?.id).toBe(next.id)
+    expect(openUltraRun(db, other.id)?.id).toBe(elsewhere.id)
+    deleteChat(db, other.id)
     deleteChat(db, chat.id)
     expect(db.prepare('SELECT count(*) AS n FROM ultra_runs').get()?.n).toBe(0)
   })

@@ -84,12 +84,20 @@ describe('route', () => {
     expect(route([bigCloud, local], 'chat')?.name).toBe('flagship')
   })
 
-  it('with documents and no usable local model the chat rules apply unchanged', () => {
-    const failedLocal = { ...local, checked_at: 1, check_error: 'HTTP 503' }
+  it('with documents and no local model enabled the chat rules apply unchanged', () => {
     const disabledLocal = { ...local, enabled: false }
-    expect(ranked([bigCloud, cheapCloud, failedLocal], 'chat', true).map((m) => m.name)).toEqual(['flagship', 'mini'])
     expect(ranked([bigCloud, cheapCloud, disabledLocal], 'chat', true).map((m) => m.name)).toEqual(['flagship', 'mini'])
-    expect(route([failedLocal], 'chat', true)).toBeUndefined()
+  })
+
+  // A failure of the local server (a 5xx flags the model) must not send the documents to the cloud on the next message.
+  it('with documents, a local model that failed its check is still tried, after working local ones, never the cloud', () => {
+    const failedLocal = { ...local, checked_at: 1, check_error: 'HTTP 503' }
+    expect(ranked([bigCloud, cheapCloud, failedLocal], 'chat', true).map((m) => m.name)).toEqual(['llama-local'])
+    expect(route([failedLocal], 'chat', true)?.name).toBe('llama-local')
+    const working = model('mistral-local', { local: true, checked_at: 2 })
+    expect(ranked([failedLocal, bigCloud, working], 'chat', true).map((m) => m.name)).toEqual(['mistral-local', 'llama-local'])
+    // Without documents a failed model stays out, as before.
+    expect(ranked([bigCloud, failedLocal], 'chat').map((m) => m.name)).toEqual(['flagship'])
   })
 })
 
@@ -112,6 +120,13 @@ describe('candidates', () => {
     expect(candidates(all, 'chat', null, { chat: 3 }, true)).toEqual([l])
     expect(candidates([c, b], 'chat', null, { chat: 3 }, true)).toEqual([b])
     expect(candidates(all, 'chat', 3, {}, true)).toEqual([b]) // a chat's own model is the user's choice for that chat
+  })
+
+  it('keeps a chat with documents off the cloud also when its local model failed its last check', () => {
+    const failed = { ...l, checked_at: 1, check_error: 'HTTP 500' }
+    expect(candidates([failed, c, b], 'chat', null, {}, true)).toEqual([failed])
+    expect(candidates([failed, c, b], 'chat', null, { chat: 3 }, true)).toEqual([failed]) // a phase pin is not a choice for this chat
+    expect(candidates([failed, c, b], 'chat', 3, {}, true)).toEqual([b]) // a cloud model chosen for the chat is
   })
 
   it('reads the pins from the settings, ignoring automatic and junk', () => {

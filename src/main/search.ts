@@ -11,7 +11,8 @@ export type SearchResult = { url: string; title: string; snippet: string }
 /** The one interface the pipeline (and its test fakes) uses. */
 export type SearchProvider = { search(query: string, count: number, signal?: AbortSignal): Promise<SearchResult[]> }
 
-export type SearchErrorCode = 'network' | 'auth' | 'rateLimit' | 'server' | 'badResponse'
+/** `local`: the SearXNG shipped with the app did not start (searxng.ts). */
+export type SearchErrorCode = 'network' | 'auth' | 'rateLimit' | 'server' | 'badResponse' | 'local'
 export class SearchError extends Error {
   constructor(
     readonly code: SearchErrorCode,
@@ -45,7 +46,14 @@ export function searchProvider(c: SearchConnection): SearchProvider {
         if (signal?.aborted) throw e
         throw fail(c, 'network', `${base}: ${(e as Error).cause ?? (e as Error).message}`)
       }
-      const text = await readText(c, res)
+      let text: string
+      try {
+        text = await readText(c, res)
+      } catch (e) {
+        // Cut off halfway (server died, timeout) is the network, like a failed connection; Stop stays a Stop.
+        if (signal?.aborted || e instanceof SearchError) throw e
+        throw fail(c, 'network', `${base}: ${(e as Error).cause ?? (e as Error).message}`)
+      }
       if (!res.ok) {
         const code = res.status === 401 || res.status === 403 ? 'auth' : res.status === 429 ? 'rateLimit' : 'server'
         // SearXNG answers 403 when the JSON format is not enabled in its settings.yml.

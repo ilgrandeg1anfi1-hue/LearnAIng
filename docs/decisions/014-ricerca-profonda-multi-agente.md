@@ -13,7 +13,7 @@
 6. **Report in Markdown, in streaming.** Si costruisce dalle fondamenta ai punti avanzati, con titoli, esempi, ripasso e domande di verifica. Le contraddizioni della revisione vengono passate al prompt. L'analisi delle fonti segue il separatore `<!-- analysis -->`: non si mostra durante lo streaming, e nel messaggio salvato resta piegata in `<details>`, insieme all'elenco delle prospettive esplorate.
 7. **Controllo deterministico dei numeri** (`unsupportedNumbers()`, anche nella Ricerca normale): ogni numero di almeno due cifre in una frase con citazione deve comparire in una delle fonti citate in quella frase. Formule, codice e numeri delle citazioni sono esclusi. I numeri non trovati compaiono in un avviso visibile sotto la risposta, non piegato.
 
-Ricerca normale: una pagina per sito e un filtro di pertinenza senza modello (`onTopic()`: almeno una radice della domanda, anche di tre lettere come "api"; se nessuna pagina supera il filtro, si tengono tutte).
+Ricerca normale: una pagina per sito e un filtro di pertinenza senza modello (`onTopic()`: almeno una radice della domanda, anche di tre lettere come "api"). Aggiornato il 2026-11-23 (QA-010): se nessuna pagina supera il filtro non si tengono più tutte, la ricerca finisce con `noSources` (Automatica ripiega sulla chat con un avviso); le pagine indicate dall'utente contano sempre.
 
 Router (`src/shared/router.ts`): i modelli piccoli (≤ 4B dal nome, `looksSmall()`) vanno in fondo. Prova reale: un qwen2.5:0.5b controllato veniva scelto prima di 50 modelli grandi mai controllati e scriveva report inutilizzabili. Il modello piccolo resta disponibile quando non c'è altro, con l'avviso dell'ADR 013.
 

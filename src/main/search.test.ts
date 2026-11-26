@@ -97,6 +97,22 @@ describe('SearXNG adapter', () => {
     handler = (_req, res) => json(res, { results: 'nope' })
     await expect(searchProvider({ kind: 'searxng', baseUrl: base }).search('q', 5)).rejects.toMatchObject({ code: 'badResponse' })
     await expect(searchProvider({ kind: 'searxng', baseUrl: 'http://127.0.0.1:1' }).search('q', 5)).rejects.toMatchObject({ code: 'network' })
+    // A body cut off halfway is the network too (the built-in engine is restarted, Automatica falls back), not a raw error.
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' })
+      res.write('{"results": [')
+      setTimeout(() => res.destroy(), 50)
+    }
+    await expect(searchProvider({ kind: 'searxng', baseUrl: base }).search('q', 5)).rejects.toMatchObject({ code: 'network' })
+    // Stop stays a Stop.
+    const stop = new AbortController()
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.write('{')
+      setTimeout(() => stop.abort(), 50)
+      setTimeout(() => res.end('}'), 300)
+    }
+    await expect(searchProvider({ kind: 'searxng', baseUrl: base }).search('q', 5, stop.signal)).rejects.not.toBeInstanceOf(SearchError)
   })
 
   it('drops URL queries and fragments from error details, and caps them at 200 characters', async () => {

@@ -18,3 +18,5 @@ data/
 *.pfx
 *.p12
 *.pvk
+# SearXNG bundle built by scripts/searxng/fetch.mjs (ADR 021)
+vendor/

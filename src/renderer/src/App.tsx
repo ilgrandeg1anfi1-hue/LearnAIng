@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { Chat, Citation, Course, CourseDetail, Document, Message, Model, Progress, Source, UltraLimits, UltraView, Unit, UnitStatus } from '../../preload'
 import { translate, type Key } from '../../shared/i18n'
-import { ANALYSIS_MARK, looksSmall } from '../../shared/reply'
+import { ANALYSIS_MARK, looksSmall, stripThinking } from '../../shared/reply'
 import { candidates, pinsOf, ranked } from '../../shared/router'
 import { priceOf, ULTRA_DEFAULTS } from '../../shared/ultra'
 import { unitStatuses } from '../../shared/study'
@@ -684,7 +684,8 @@ export default function App() {
             onError={fail}
             onCreated={(detail) => {
               void refreshCourses()
-              setCourseView(detail.course.id)
+              // Only if the user is still waiting on the form: one who went elsewhere meanwhile stays there.
+              setCourseView((v) => (v === 'new' ? detail.course.id : v))
             }}
           />
         ) : courseView !== null ? (
@@ -876,7 +877,7 @@ export default function App() {
                         <h2 className="sr-only">{t('role.assistant')}</h2>
                         {live.ultra ? (
                           <UltraPanel view={live.ultra} costKnown={ultraPrice !== null} lang={language} t={t} />
-                        ) : live.answer ? (
+                        ) : stripThinking(live.answer) ? (
                           <>
                             <Prose content={live.answer.split(ANALYSIS_MARK)[0]} t={t} live />
                             {live.progress?.stage === 'verify' && (

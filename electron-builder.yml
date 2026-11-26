@@ -13,6 +13,13 @@ files:
   - '!node_modules/pdfjs-dist/legacy/build/{*.map,*.min.mjs,pdf.sandbox*,pdf.renderer*}'
   # Optional native canvas of pdf.js (~39 MB): only needed to render pages, never for text.
   - '!node_modules/@napi-rs/**'
+# Built-in SearXNG with its own Python (ADR 021), built by `npm run searxng`. Outside the asar: python.exe reads it.
+extraResources:
+  - from: vendor/searxng
+    to: searxng
+    filter:
+      - '**/*'
+      - '!.stamp'
 # The signed exe must not be usable as a generic Node runtime or debug target.
 electronFuses:
   runAsNode: false

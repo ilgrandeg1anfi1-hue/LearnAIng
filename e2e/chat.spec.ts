@@ -155,6 +155,23 @@ test('no application menu; chat replies follow the tutor rules and study actions
   await app.close()
 })
 
+test('while the model is still reasoning, the reply shows it is working, not an empty bubble', async () => {
+  const { app, win } = await launch(test.info().outputPath('data'))
+  await addMockProvider(win, mock.url)
+  await win.getByRole('radio', { name: it['mode.chat'], exact: true }).check()
+  const box = win.getByRole('textbox', { name: it['composer.label'] })
+  await box.fill('PONDER')
+  await box.press('Enter')
+  // Checked once the reasoning has arrived (not polled: the dots show anyway in the first moments, before any delta).
+  await win.waitForTimeout(800)
+  expect(await win.locator('.message.assistant[aria-busy="true"] .typing').isVisible()).toBe(true)
+  await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
+  const prose = win.locator('.message.assistant .prose').last()
+  await expect(prose).toContainText('fatto')
+  await expect(prose).not.toContainText('sto ancora pensando')
+  await app.close()
+})
+
 test('formulas render as MathML, reasoning stays hidden, a cut-off answer is flagged and can be continued', async () => {
   const { app, win } = await launch(test.info().outputPath('data'))
   await addMockProvider(win, mock.url)

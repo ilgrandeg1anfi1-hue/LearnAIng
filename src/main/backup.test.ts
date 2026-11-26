@@ -4,12 +4,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { APPLICATION_ID, exportData, importData, MERGED, NOT_MERGED, type Trusted } from './backup'
-import { migrate, migrations, openDb, searchChunks } from './store'
+import { listModels, migrate, migrations, openDb, searchChunks } from './store'
 import { presets, searchPresets } from '../shared/presets'
-import { ULTRA_DEFAULTS } from '../shared/ultra'
+import { estimate, priceOf, ULTRA_DEFAULTS } from '../shared/ultra'
+import { freshState } from './ultra'
 
 const trusted: Trusted = { providers: presets.map((p) => p.base_url), search: Object.values(searchPresets).map((p) => p.base_url) }
 const KEY = 'fake-provider-key'
+const NO_USE = { tokens: 0, micros: 0, ms: 0, calls: 0 }
 const SEARCH_KEY = 'fake-search-key'
 
 let dir: string
@@ -43,7 +45,7 @@ function fill(db: DatabaseSync, at = 1000) {
     INSERT INTO exercise_answers (message_id, block, choice) VALUES (2, 0, 1);
     INSERT INTO lesson_progress (message_id, step, state, right, wrong) VALUES (2, 3, '{"x":1}', 2, 1);
     INSERT INTO ultra_runs (chat_id, question, limits, status, state, used, error, created_at, updated_at)
-      VALUES (1, 'q', '${JSON.stringify(ULTRA_DEFAULTS)}', 'running', NULL, '{}', NULL, ${at}, ${at});
+      VALUES (1, 'q', '${JSON.stringify(ULTRA_DEFAULTS)}', 'running', NULL, '${JSON.stringify(NO_USE)}', NULL, ${at}, ${at});
     INSERT INTO courses (title, goal, created_at, updated_at) VALUES ('Biologia', 'capire', ${at}, ${at});
     INSERT INTO chats (title, created_at, updated_at) VALUES ('Cellula', ${at + 2}, ${at + 2});
     INSERT INTO units (course_id, parent_id, position, title, status, chat_id, updated_at) VALUES (1, NULL, 0, 'Capitolo', 'new', NULL, ${at});
@@ -109,7 +111,8 @@ describe('importData', () => {
     expect(rows(target, 'chats')).toEqual((rows(source, 'chats') as { model_id: number }[]).map((c) => ({ ...c, model_id: c.model_id === 2 ? null : c.model_id })))
     expect(rows(target, 'ultra_runs')).toEqual((rows(source, 'ultra_runs') as object[]).map((r) => ({ ...r, status: 'interrupted' })))
     expect(rows(target, 'providers')).toEqual([rows(source, 'providers')[0]])
-    expect(rows(target, 'models')).toEqual([rows(source, 'models')[0]])
+    // Disabled and unchecked until the user turns it on (Automatic must not pick a model the file chose); prices unknown.
+    expect(rows(target, 'models')).toEqual([{ ...rows(source, 'models')[0], enabled: 0, checked_at: null, check_error: null, cost_in: null, cost_out: null }])
     expect(rows(target, 'search_engine')).toEqual(rows(source, 'search_engine'))
     expect(count(target, 'provider_keys') + count(target, 'search_key')).toBe(0)
     expect(rows(target, 'settings')).toEqual([
@@ -160,6 +163,76 @@ describe('importData', () => {
     expect(target.prepare('SELECT content, lesson FROM messages').all()).toEqual([{ content: 'ciao', lesson: null }])
   })
 
+  it('models come in disabled, unchecked and without prices; malformed providers and engines are left out', () => {
+    const { file } = exported((d) => {
+      fill(d)
+      d.exec(`
+        UPDATE models SET cost_in = 0, cost_out = -5, context = -1 WHERE id = 1;
+        INSERT INTO providers (name, kind, base_url) VALUES ('   ', 'openai-compatible', 'http://127.0.0.1:1234/v1'), ('Bad', 'openai-compatible', 'http://127.0.0.1:1234/v1?x=1');
+        INSERT INTO models (provider_id, name, enabled, json) VALUES (3, 'w', 1, 1), (4, 'b', 1, 1);
+        UPDATE search_engine SET base_url = 'http://127.0.0.1:8080/?q=1';
+      `)
+    })
+    const target = db()
+    target.exec("INSERT INTO providers (name, kind, base_url) VALUES ('OpenAI', 'openai-compatible', 'https://api.openai.com/v1'); INSERT INTO provider_keys (provider_id, key) VALUES (1, CAST('k' AS BLOB))")
+    importData(target, file, dir, trusted)
+    // The user's own provider (with its key) is reused, but the file's model on it does not turn on.
+    expect(rows(target, 'providers')).toHaveLength(1)
+    expect(rows(target, 'models')).toEqual([
+      { id: 1, provider_id: 1, name: 'gpt-x', enabled: 0, context: null, cost_in: null, cost_out: null, json: 1, checked_at: null, check_error: null }
+    ])
+    expect(count(target, 'search_engine')).toBe(0)
+  })
+
+  // A file's prices are never trusted: a forged 0 would show a paid model as free and switch off Ultra's cost limit.
+  describe('model prices', () => {
+    const withPrices = (costIn: string, costOut: string) => exported((d) => {
+      fill(d)
+      d.exec(`UPDATE models SET cost_in = ${costIn}, cost_out = ${costOut}`)
+    }).file
+
+    it.each([
+      ['zero', '0', '0'],
+      ['positive', '3', '15'],
+      ['negative', '-5', '-1'],
+      ['out of range', '1e9', '1e300']
+    ])('a new model comes in with unknown prices: %s in the file', (_, costIn, costOut) => {
+      const target = db()
+      importData(target, withPrices(costIn, costOut), dir, trusted)
+      expect(target.prepare('SELECT name, cost_in, cost_out FROM models').all()).toEqual([{ name: 'gpt-x', cost_in: null, cost_out: null }])
+    })
+
+    it('a price that is not a number makes the file damaged (column types are checked first)', () => {
+      const target = db()
+      expect(() => importData(target, withPrices("'gratis'", '0'), dir, trusted)).toThrow(expect.objectContaining({ code: 'damaged' }))
+      expect(count(target, 'models')).toBe(0)
+    })
+
+    it('a model already on this device keeps its own prices and state', () => {
+      const target = db()
+      target.exec(`
+        INSERT INTO providers (name, kind, base_url) VALUES ('OpenAI', 'openai-compatible', 'https://api.openai.com/v1');
+        INSERT INTO models (provider_id, name, enabled, cost_in, cost_out) VALUES (1, 'gpt-x', 1, 2.5, 10);
+      `)
+      importData(target, withPrices('0', '0'), dir, trusted)
+      expect(target.prepare('SELECT name, enabled, cost_in, cost_out FROM models').all()).toEqual([{ name: 'gpt-x', enabled: 1, cost_in: 2.5, cost_out: 10 }])
+    })
+
+    it('a forged free price cannot switch off the cost limit of Conoscenza Ultra: the estimate says unknown, not $0', () => {
+      const target = db()
+      importData(target, withPrices('0', '0'), dir, trusted)
+      target.exec('UPDATE models SET enabled = 1') // the user turns it on
+      const models = listModels(target)
+      // The imported chat pinned to that model, and Automatic.
+      const { model_id } = target.prepare("SELECT model_id FROM chats WHERE title = 'Fotosintesi'").get() as { model_id: number }
+      expect(model_id).toBe(models[0].id)
+      for (const pinned of [model_id, null]) {
+        expect(priceOf(models, pinned)).toBeNull()
+        expect(estimate(ULTRA_DEFAULTS, priceOf(models, pinned)).micros).toBeNull() // shown as ultra.costUnknown
+      }
+    })
+  })
+
   describe('refuses, and changes nothing', () => {
     const refused = (file: string, code: string) => {
       const target = db()
@@ -197,6 +270,13 @@ describe('importData', () => {
       refused(tampered('PRAGMA foreign_keys = OFF; UPDATE chats SET id = 1099511627777 WHERE id = 2'), 'damaged')
     })
     it('a Conoscenza Ultra run whose limits cannot be read', () => refused(tampered("UPDATE ultra_runs SET limits = '{}'"), 'damaged'))
+    // Negative spending, or a negative iteration count, would let a resumed run go past the limits the user sees.
+    it('a Conoscenza Ultra run with negative or unreadable spending, or a forged checkpoint', () => {
+      refused(tampered(`UPDATE ultra_runs SET used = '${JSON.stringify({ ...NO_USE, tokens: -1e12, micros: -1e12 })}'`), 'damaged')
+      refused(tampered(`UPDATE ultra_runs SET used = '{}'`), 'damaged')
+      const state = { ...freshState('q'), iteration: -1000 }
+      refused(tampered(`UPDATE ultra_runs SET state = '${JSON.stringify(state)}'`), 'damaged')
+    })
     it('broken links between tables', () => refused(tampered('PRAGMA foreign_keys = OFF; DELETE FROM chats WHERE id = 1'), 'damaged'))
   })
 })

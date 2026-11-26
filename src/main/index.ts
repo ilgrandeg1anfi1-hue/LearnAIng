@@ -10,17 +10,18 @@ import { nextLevel, outcomes } from '../shared/lesson'
 import { toAppMessage } from '../shared/miniapp'
 import { APP_CSP, appDocument, appRoute, BRIDGE, lesson, mistakes, toMarkdown } from './learn'
 import { translate, type Key } from '../shared/i18n'
-import { presets, searchPresets } from '../shared/presets'
+import { isOldSearxngDefault, presets, searchPresets } from '../shared/presets'
 import { stripThinking } from '../shared/reply'
 import { candidates as choose, pinsOf, type Phase } from '../shared/router'
 import { unitStatuses, type UnitStatus } from '../shared/study'
 import { DOC_EXTENSIONS, DocError, excerptsPrompt, type Excerpt, MAX_FILE_BYTES, toChunks } from './docs'
 import createParseWorker from './parse-worker?nodeWorker'
-import { connect, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
+import { connect, idleTimeout, ProviderError, type ChatMessage, type Connection, type ErrorCode, type Kind } from './providers'
 import { exportData, importData, ImportError } from './backup'
 import { askJson, FORMAT, languageRule, research, ResearchError, type Mode, type Page, type Report, type Source } from './research'
 import { retrieve } from './retrieval'
-import { SearchError, searchProvider } from './search'
+import { SearchError, searchProvider, type SearchProvider } from './search'
+import { bundledProvider, bundleLaunch, localEngine } from './searxng'
 import { assessMessages, outlineMessages, studyContext, toAssessment, toOutline } from './study'
 import { plan, sendModes, taskPrompt, type SendMode, type Task } from './task'
 import { freshState, ultra } from './ultra'
@@ -144,8 +145,8 @@ const REWRITE_TIMEOUT_S = 15
 // shortcut: one limit for both modes and every model, raise it if deep research on slow local models gets cut off.
 const RESEARCH_TIMEOUT_S = 1800
 const RESEARCH_MAX_TOKENS: Partial<Record<Phase, number>> = { plan: 2_048, extract: 4_096 }
-// Per model request of a research: past it, the next candidate is tried. The report of a deep research is the longest one.
-// shortcut: same limits for every phase, raise LOCAL_ASK_TIMEOUT_S if big local models get cut off writing the report.
+// Per model request of a research, without any output (first token included): past it, the next candidate is tried. A
+// request still writing is never cut by it (a long report from a slow local model); the overall limits still hold.
 const ASK_TIMEOUT_S = 180
 const LOCAL_ASK_TIMEOUT_S = 300
 // An interactive lesson: its plan, then up to three mini-apps written in parallel (learn.ts).
@@ -189,7 +190,9 @@ if (dataDir) {
 }
 
 // The lock is keyed by userData, so it comes after setPath: instances with different data folders (E2E) run side by side.
-const gotLock = app.requestSingleInstanceLock()
+// A data folder that failed is reported and the app exits without opening a database: it must not take (or lose to) the
+// lock of the default folder, or it would quit silently while another LearnAIng runs.
+const gotLock = dataDirError !== undefined || app.requestSingleInstanceLock()
 if (!gotLock) app.quit()
 app.on('second-instance', () => {
   const win = BrowserWindow.getAllWindows()[0]
@@ -222,7 +225,12 @@ function handle(channel: string, valid: (args: unknown[]) => boolean, fn: (...ar
 /** Provider failures → a translated message the user can act on (details already have the key masked). */
 function explain(e: unknown): unknown {
   if (e instanceof ProviderError) return new Error(t(`provider.${e.code}`, { detail: e.detail }))
-  if (e instanceof SearchError) return new Error(t(`search.${e.code}`, { detail: e.detail }))
+  if (e instanceof SearchError) {
+    // The address older versions pre-filled, kept as the user saved it (migration 14): say why it fails and the way out.
+    const engine = getSearchEngine(db)
+    if (e.code === 'network' && engine && isOldSearxngDefault(engine)) return new Error(t('search.oldDefault', { url: engine.base_url, detail: e.detail }))
+    return new Error(t(`search.${e.code}`, { detail: e.detail }))
+  }
   if (e instanceof ResearchError) return new Error(t(`research.${e.code}`))
   return e
 }
@@ -256,6 +264,26 @@ async function searchKey(): Promise<string | undefined> {
   } catch {
     throw new Error(t('provider.keyUnreadable'))
   }
+}
+
+// SearXNG shipped with the app (searxng.ts, ADR 021): the engine when none is configured. Unpackaged runs use
+// vendor/searxng (npm run searxng) or LEARNAING_SEARXNG_DIR; the E2E config points it nowhere.
+const searxngRoot = app.isPackaged ? join(process.resourcesPath, 'searxng') : (process.env.LEARNAING_SEARXNG_DIR ?? join(app.getAppPath(), 'vendor', 'searxng'))
+const bundled =
+  searxngRoot && existsSync(join(searxngRoot, 'python', 'python.exe'))
+    ? localEngine(() => {
+        const tmp = join(app.getPath('userData'), 'searxng')
+        mkdirSync(tmp, { recursive: true })
+        return bundleLaunch(searxngRoot, tmp)
+      })
+    : null
+
+/** The engine for one research run: the configured one, else the built-in SearXNG. */
+async function webSearch(): Promise<SearchProvider> {
+  const engine = getSearchEngine(db)
+  if (engine) return searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+  if (!bundled) throw new Error(t('research.noEngine'))
+  return bundledProvider(bundled)
 }
 
 /**
@@ -309,15 +337,16 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
       let text = ''
       // One stuck request (a gateway that never answers) must not hold the whole research until its overall limit.
       const seconds = model.local ? LOCAL_ASK_TIMEOUT_S : ASK_TIMEOUT_S
-      const attempt = AbortSignal.timeout(seconds * 1000)
+      const attempt = idleTimeout(seconds * 1000)
       try {
         const p = connect(await connection({ id: model.provider_id, kind: model.kind, base_url: model.base_url }))
         const maxTokens = Math.min(cap, RESEARCH_MAX_TOKENS[phase] ?? CHAT_MAX_TOKENS)
         // Only the streamed answer is shown: a cut-off plan or extract reply just fails validation and is retried.
         const onTruncated = () => (reply.truncated ||= stream)
         // JSON mode for structured replies, unless the caller wants text (a mini-app's HTML, learn.ts).
-        const options = { model: model.name, json: model.json && !stream && o.json !== false, maxTokens, signal: AbortSignal.any([signal, attempt, ...(o.signal ? [o.signal] : [])]), onTruncated }
+        const options = { model: model.name, json: model.json && !stream && o.json !== false, maxTokens, signal: AbortSignal.any([signal, attempt.signal, ...(o.signal ? [o.signal] : [])]), onTruncated }
         for await (const delta of p.stream(messages, options)) {
+          attempt.touch()
           text += delta
           o.onDelta?.(delta)
           // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
@@ -332,11 +361,13 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
         throw new Error(t('provider.empty'))
       } catch (e) {
         if (signal.aborted || o.signal?.aborted) throw e
-        last = attempt.aborted ? new Error(t('models.checkTimeout', { seconds: String(seconds) })) : explain(e)
+        last = attempt.signal.aborted ? new Error(t('models.checkTimeout', { seconds: String(seconds) })) : explain(e)
         // Only failures of the model itself flag it, as in chat.
         if (empty || (e instanceof ProviderError && MODEL_FAILURES.includes(e.code))) setModelCheck(db, model.id, messageOf(last))
         // Not retried once part of the answer was shown, as in chat: the next model's text would be appended to it.
         if (stream && text) throw last
+      } finally {
+        attempt.clear()
       }
     }
     throw last
@@ -370,9 +401,7 @@ function saveReport(chatId: number, question: string, answer: string, sources: S
 /** One research run for a chat message (src/main/research.ts). Progress goes to the renderer as `research:progress`. */
 async function runResearch(chatId: number, question: string, mode: Mode, pinnedId: number | null, signal: AbortSignal, wc: WebContents, guide: string) {
   const history = listMessages(db, chatId).map(({ role, content }) => ({ role, content }))
-  const engine = getSearchEngine(db)
-  if (!engine) throw new Error(t('research.noEngine'))
-  const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+  const search = await webSearch()
   // A streamed answer is shown as it arrives: the renderer swaps the progress line for it.
   const { ask, reply } = asker(pinnedId, signal, (delta) => !wc.isDestroyed() && wc.send('messages:delta', chatId, delta))
   const result = await research(question, mode, {
@@ -401,9 +430,8 @@ function ultraReady(chatId: number) {
   const chat = getChat(db, chatId)
   if (!chat) throw new Error(`Unknown chat ${chatId}`)
   if (running.has(chatId)) throw new Error(t('chat.busy'))
-  const engine = getSearchEngine(db)
-  if (!engine) throw new Error(t('research.noEngine'))
-  return { chat, engine }
+  if (!getSearchEngine(db) && !bundled) throw new Error(t('research.noEngine'))
+  return chat
 }
 
 /**
@@ -414,13 +442,13 @@ function ultraReady(chatId: number) {
  */
 async function runUltra(run: UltraRun, wc: WebContents): Promise<[Message, Message] | null> {
   const id = run.chat_id
-  const { chat, engine } = ultraReady(id)
+  const chat = ultraReady(id)
   const controller = new AbortController()
   running.set(id, controller)
-  setUltraStatus(db, run.id, 'running')
   try {
+    setUltraStatus(db, run.id, 'running') // inside: if it throws, `finally` still frees the chat
     const history = listMessages(db, id).map(({ role, content }) => ({ role, content }))
-    const search = searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
+    const search = await webSearch()
     const { ask, reply } = asker(chat.model_id, controller.signal)
     // No checkpoint yet (stopped in iteration 1): the iteration starts over, but what it spent still counts.
     const saved = { ...(run.state ?? freshState(run.question)), used: run.used }
@@ -577,6 +605,7 @@ function createWindow(): void {
 app.on('before-quit', () => {
   for (const controller of running.values()) controller.abort()
 })
+app.on('will-quit', () => bundled?.stop())
 
 app.whenReady().then(() => {
   if (!gotLock) return // second instance: quitting, must not open the database
@@ -628,6 +657,8 @@ app.whenReady().then(() => {
     app.exit(1)
     return
   }
+  // Started now so the first search does not wait for it (2-5 s); a failure shows up, explained, at that search.
+  if (!getSearchEngine(db)) bundled?.url().catch((e) => console.error(e))
   nativeTheme.themeSource = settings().theme
   // The window's own background shows while resizing and between paints: it follows the theme, not just the startup one.
   // 'updated' fires both when the user picks a theme and when Windows switches (theme "System").
@@ -683,7 +714,7 @@ app.whenReady().then(() => {
         previous: saved.filter((m) => m.role === 'assistant').at(-1)?.task,
         followUp: saved.length > 0,
         documents: hasDocuments,
-        engine: getSearchEngine(db) !== null
+        engine: getSearchEngine(db) !== null || bundled !== null
       })
       // An interactive lesson instead of a chat answer (ADR 019): never with the web (task.ts).
       if (task.lesson) return runLesson(id, content as string, chat.model_id, saved, task, context, sender as WebContents)
@@ -984,6 +1015,9 @@ app.whenReady().then(() => {
     // Re-saving the confirmed endpoint (e.g. another setting changed) does not ask again.
     if (engine && engine.base_url !== getSearchEngine(db)?.base_url) await checkEndpoint(engine.base_url, Object.values(searchPresets).map((p) => p.base_url), sender as WebContents)
     setSearchEngine(db, engine)
+    // null = the built-in SearXNG: started now, like at launch; it is not needed with another engine.
+    if (engine) bundled?.stop()
+    else bundled?.url().catch((e) => console.error(e))
   })
   // One-way, like the providers' keys.
   handle('search:setKey', (a) => a.length === 1 && (a[0] === null || isApiKey(a[0])), async (key) => {

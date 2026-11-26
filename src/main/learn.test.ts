@@ -45,6 +45,9 @@ describe('toPlan: the model’s lesson plan, validated', () => {
         { ...quiz, choices: [{ text: 'a', correct: true }, { text: 'b', correct: true }] },
         { ...quiz, choices: [{ text: 'a' }, { text: 'b' }] },
         { ...quiz, choices: ['a', null, { text: 'b', correct: true }] },
+        // QA #70: ADR 019 promises the reason behind every wrong option.
+        { ...quiz, choices: [{ text: 'a', correct: false }, { text: 'b', correct: true }] },
+        { ...quiz, choices: [{ text: 'a', correct: false, feedback: '  ' }, { text: 'b', correct: true }] },
         { kind: 'diagram', title: 'D', text: 'x' },
         null
       ]
@@ -194,6 +197,9 @@ describe('saved lessons', () => {
     expect(toLesson(JSON.parse(JSON.stringify(l)))).toEqual(l)
     const bad: unknown[] = [null, { ...l, level: 4 }, { ...l, steps: [...l.steps, { kind: 'html' }] }, { ...l, steps: l.steps.map((s) => (s.kind === 'simulation' ? { ...s, html: 1 } : s)) }]
     for (const b of bad) expect(toLesson(b)).toBeNull()
+    // Saved before the feedback rule of new plans (QA #70): still opens, with its progress.
+    const old = { ...l, steps: l.steps.map((s) => (s.kind === 'quiz' ? { ...s, choices: s.choices.map((c) => ({ ...c, feedback: '' })) } : s)) }
+    expect(toLesson(JSON.parse(JSON.stringify(old)))).toEqual(old)
   })
 
   it('toMarkdown: the text kept for the history, without the code', async () => {

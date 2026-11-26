@@ -64,7 +64,14 @@ test('export, then import into an empty profile: the same data, no API key', asy
   await choose(app, file)
   await dataSection(win).getByRole('button', { name: it['data.import'] }).click()
   await expect(dataSection(win).getByRole('status')).toHaveText(translate('it', 'data.imported', { chats: '1', courses: '0' }))
-  await expect(win.getByRole('region', { name: it['route.title'] }).getByLabel(it['route.extract'])).toHaveValue('1')
+  // An imported model comes in disabled (Automatic must not start using it on its own); the phase choice waits for it.
+  const routeExtract = win.getByRole('region', { name: it['route.title'] }).getByLabel(it['route.extract'])
+  await expect(routeExtract).toHaveValue('')
+  const enable = win.getByRole('article', { name: 'Mock' }).getByRole('checkbox', { name: `${it['models.enabled']}: mock-model` })
+  await expect(enable).not.toBeChecked()
+  await enable.click()
+  await expect(enable).toBeChecked()
+  await expect(routeExtract).toHaveValue('1')
   await win.getByRole('button', { name: it['settings.back'] }).click()
   await history(win).getByRole('button', { name: QUESTION }).click()
   await expect(win.getByRole('article')).toHaveCount(2)
@@ -78,7 +85,9 @@ test('export, then import into an empty profile: the same data, no API key', asy
   // Every table but the keys (the unit tests check that this list covers the schema: MERGED + NOT_MERGED in backup.ts).
   const tables = ['chats', 'messages', 'documents', 'chunks', 'citations', 'sources', 'exercise_answers', 'lesson_progress', 'ultra_runs', 'courses', 'units', 'notes', 'providers', 'models', 'search_engine', 'settings']
   for (const table of tables) {
-    const all = (db: DatabaseSync) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()
+    // A model's last check is not imported: B checked it again when it was enabled, at another time.
+    const all = (db: DatabaseSync) =>
+      db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((r) => (table === 'models' ? { ...r, checked_at: null } : r))
     expect(all(b), table).toEqual(all(a))
   }
   expect(a.prepare('SELECT count(*) AS n FROM provider_keys').get()).toEqual({ n: 1 })

@@ -18,6 +18,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Built-in SearXNG (ADR 021): downloads pinned, hash-checked files; pip comes from the runner's Python.
+      - run: npm run searxng
       - run: npm run build
       - run: npx electron-builder --win portable --publish never
       - name: Checksum

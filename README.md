@@ -18,7 +18,7 @@ Gli exe **non sono firmati**: Windows mostra "Autore sconosciuto" (*Ulteriori in
 ### Primi passi
 1. **Impostazioni → Cerca server locali** trova Ollama o LM Studio avviati su questo PC. In alternativa **Aggiungi provider**: OpenAI, Anthropic, OpenRouter o qualsiasi servizio compatibile con OpenAI, con la tua chiave API.
 2. Attiva i modelli da usare (l'app li prova subito) e, se vuoi, indica i prezzi per token: servono a Conoscenza Ultra per rispettare il budget.
-3. Per le ricerche sul web scegli un motore in **Ricerca web**: SearXNG (gratuito, anche sul tuo PC) o Brave Search API (con chiave).
+3. Le ricerche sul web funzionano subito: LearnAIng include SearXNG e lo avvia da solo sul tuo PC (niente da installare, nessuna chiave). In **Ricerca web** puoi scegliere invece un tuo SearXNG o Brave Search API (con chiave).
 
 Le chiavi API sono cifrate con il tuo account Windows e non lasciano mai il processo principale dell'app.
 
@@ -32,7 +32,7 @@ Le chiavi API sono cifrate con il tuo account Windows e non lasciano mai il proc
 
 ### Dati, backup e cambio di PC
 - **Impostazioni → Dati → Esporta dati** crea un file `.learnaing` con tutte le chat, fonti, documenti, percorsi, lezioni e impostazioni. **Le chiavi API non vengono mai esportate.**
-- **Importa dati** aggiunge il contenuto del file ai dati presenti; chat e percorsi già presenti non vengono duplicati. Su un altro PC reinserisci le chiavi API. I provider con indirizzi personalizzati vanno aggiunti di nuovo a mano (per sicurezza un file non può aggiungerli).
+- **Importa dati** aggiunge il contenuto del file ai dati presenti; chat e percorsi già presenti non vengono duplicati. Su un altro PC reinserisci le chiavi API. I provider con indirizzi personalizzati vanno aggiunti di nuovo a mano (per sicurezza un file non può aggiungerli). I modelli nuovi arrivano disattivati e senza prezzi: attivali e, se vuoi, reinserisci i prezzi.
 - Disinstallare non cancella i dati: elimina a mano `%APPDATA%\LearnAIng` (o `LearnAIng-data` nella versione portable). Dettagli in [PRIVACY.md](PRIVACY.md).
 
 ## English
@@ -51,7 +51,7 @@ The exes are **not code-signed**: Windows shows "Unknown publisher" (*More info 
 ### Getting started
 1. **Settings → Find local servers** finds Ollama or LM Studio running on this PC. Or **Add provider**: OpenAI, Anthropic, OpenRouter or any OpenAI-compatible service, with your API key.
 2. Enable the models to use (the app tests them right away) and, if you like, enter their prices per token: Conoscenza Ultra uses them to stay within budget.
-3. For web research pick an engine under **Web search**: SearXNG (free, can run on your PC) or Brave Search API (with a key).
+3. Web research works out of the box: LearnAIng includes SearXNG and starts it by itself on your PC (nothing to install, no key). Under **Web search** you can pick your own SearXNG or Brave Search API (with a key) instead.
 
 API keys are encrypted with your Windows account and never leave the app's main process.
 
@@ -65,7 +65,7 @@ API keys are encrypted with your Windows account and never leave the app's main 
 
 ### Data, backups and moving to another PC
 - **Settings → Data → Export data** writes a `.learnaing` file with all chats, sources, documents, courses, lessons and settings. **API keys are never exported.**
-- **Import data** adds the file's contents to the data already here; chats and courses already present are not duplicated. On another PC, enter your API keys again. Providers at custom addresses must be added again by hand (for safety a file cannot add them).
+- **Import data** adds the file's contents to the data already here; chats and courses already present are not duplicated. On another PC, enter your API keys again. Providers at custom addresses must be added again by hand (for safety a file cannot add them). New models come in disabled and without prices: enable them and, if you like, enter their prices again.
 - Uninstalling does not delete data: remove `%APPDATA%\LearnAIng` by hand (or `LearnAIng-data` for the portable version). Details in [PRIVACY.md](PRIVACY.md).
 
 ## Build from source

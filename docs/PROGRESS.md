@@ -31,6 +31,55 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
 
+## Completamento e QA finale (2026-11-26, branch `fase8`, non committato)
+Verifica dello stato reale rispetto ai documenti, correzioni con test di regressione, QA indipendente (8 agenti Haiku in sola lettura, ogni rilievo riverificato sul codice prima di correggerlo). Decisione dell'utente del 2026-11-26: resta l'ADR 021 (SearXNG integrato con Python embeddable), niente Docker. Report: `docs/QA_FINALE_2026-11-26.md`.
+
+**Verificato senza difetti**: nessun doppio conteggio di token o costi (ripresa, ritentativi, streaming, riserve rilasciate); numerazione delle iterazioni alla ripresa; chiavi i18n complete in it/en; flag di attesa azzerati in ogni esito.
+
+**Corretti** (ognuno con un test che falliva prima):
+- Ricerca: "Interrompi" non aspetta più l'avvio di SearXNG (fino a 60 s); dopo un avvio fallito le ricerche falliscono subito per 30 s invece di riaspettare 60 s ciascuna; corpo della risposta interrotto → errore `network` (riavvio, ripiego) invece di un `TypeError` grezzo.
+- Modello nelle ricerche: timeout per inattività invece che sulla durata totale (`idleTimeout`): un report lungo da un modello locale lento non viene più perso dopo 300 s.
+- Pagine con redirect non lette due volte (fonte duplicata, anche alla ripresa di Ultra).
+- Ultra: tempo di ricerca/lettura salvato anche con Interrompi; run nuova sostituisce l'interrotta della stessa chat; spesa illeggibile = budget esaurito (#80); limiti illeggibili → `failed` (#86); stato `running` scritto dentro il `try`.
+- Lezioni: quiz senza feedback sulle opzioni sbagliate scartato dal piano (#70), lezioni salvate invariate.
+- UI: indicatore di attesa durante il ragionamento `<think>`; nessun salto al percorso appena creato se l'utente è andato altrove; nota di Automatica corretta quando il motore non è disponibile.
+- Privacy: motori SearXNG che salvavano la query in chiaro nella cache su disco tolti da `settings.yml`.
+- Documenti: ADR 014 (filtro dopo QA-010), ADR 021, CHANGELOG, PRIVACY, SECURITY, ARCHITECTURE, `fase4-problemi-aperti.md`, `QA_REPORT.md`.
+
+**Verifica**: `npm run lint` verde; `npm test` **578 passati** (erano 573); `npm run test:e2e` completo ripetuto due volte (`--repeat-each=2`): **68 passati, 8 saltati, 0 falliti**; `SEARXNG_LIVE=1 npx playwright test searxng` verde (11 fonti reali, riavvio dopo crash, nessun processo residuo); `npm run dist:local` → `learnaing-1.0.0-portable.exe` (199,0 MB) con il nuovo `settings.yml`.
+
+**Non fatto (deciso o da decidere)**: vedi "Problemi aperti" e il report.
+
+## SearXNG integrato (2026-11-24, ADR 021, branch `fase8`, non committato)
+Richiesta dell'utente: ricerca web funzionante su un Windows pulito, senza Docker, WSL, Python, Brave né passaggi manuali. Prima di questa modifica, l'indirizzo precompilato `127.0.0.1:8888` dava `ECONNREFUSED` su ogni PC senza un SearXNG avviato a mano.
+
+**Cosa è stato fatto**
+- Bundle `vendor/searxng`, costruito da `scripts/searxng/fetch.mjs` (`npm run searxng`, incluso negli script `dist*` e nei workflow `release`/`portable`). Contiene Python 3.14.10 embeddable, SearXNG `a7163d0` e 36 wheel bloccate con hash. Viene copiato in `resources/searxng`.
+- Il gestore del processo è `src/main/searxng.ts`: porta libera su 127.0.0.1, avvio anticipato, riavvio dopo un crash o un blocco, arresto all'uscita. Il lanciatore esce da solo se l'app muore.
+- `webSearch()` in `index.ts` è comune a Ricerca, Ricerca profonda e Ultra.
+- Il motore integrato è il predefinito in Impostazioni.
+- La migrazione 14 non cambia nulla: il vecchio indirizzo precompilato `127.0.0.1:8888` resta (può essere il SearXNG dell'utente) e, se non risponde, l'app lo spiega (`isOldSearxngDefault`).
+- Nuovo codice d'errore `search.local`.
+
+**Verifica**
+- `npm run lint`: verde.
+- `npm test`: **571 passati**. Include `searxng.test.ts`: allora 10 test su un server finto e 3 sul bundle reale (JSON attivo, CSV rifiutato; uscita alla chiusura di stdin).
+- `npm run test:e2e`: **31 passati, 4 saltati** (QA del 2026-11-24 sera). Il fallimento precedente di `startup.spec.ts` era un bug vero, non solo ambientale: se la cartella dati portable non si crea, `setPath` viene saltato e il blocco d'istanza singola si prende sulla cartella predefinita (`%APPDATA%\LearnAIng`); con un'altra istanza aperta lì (allora un `electron .` di sviluppo) l'app usciva in silenzio senza mostrare l'errore. Riprodotto anche con `--repeat-each=3` (1 passato, 2 falliti). Corretto in `index.ts`: con la cartella fallita il blocco non si prende (l'app mostra l'errore ed esce senza aprire il DB). Dopo: 5/5 in parallelo.
+- Prova dal vivo `SEARXNG_LIVE=1 npx playwright test searxng`: **verde**.
+  - Ricerca, Ricerca profonda e Conoscenza Ultra con web reale e modello mock: 11 fonti reali.
+  - Dopo `taskkill` del Python, la ricerca successiva lo riavvia.
+  - Alla chiusura dell'app non resta nessun processo.
+- `npm run dist:local`: portable da **192,2 MB** (prima 150,4).
+- L'app impacchettata, avviata in modalità portable su questa macchina (Smart App Control attivo):
+  - avvia `resources\searxng\python\python.exe` in ascolto solo su `127.0.0.1`;
+  - `/healthz` risponde OK;
+  - nessun processo resta dopo la chiusura.
+
+**Limiti e note legali**: vedi ADR 021.
+- Non provati: NSIS e MSIX con il bundle (si costruiscono in CI), proxy di sistema, ARM64.
+- Il server è quello di sviluppo di Werkzeug, solo su loopback.
+- AGPL rispettata con il sorgente incluso; termini di servizio dei motori dichiarati in PRIVACY.md.
+
 ## Modalità di studio, velocità e pulizia test (2026-11-21, sera, ADR 012)
 Fase 4 ancora aperta (problemi residui in `docs/fase4-problemi-aperti.md`). Nessuna migrazione, nessuna nuova dipendenza, nessun nuovo canale IPC.
 - **Tre modalità realmente diverse** nello stesso `messages:send` e nella stessa pipeline (`research.ts`): **Chat** (1 chiamata in streaming, nessun web, prompt "tutor" in `index.ts`); **Ricerca** (`normal`: domanda autonoma cercata così com'è, query in parallelo, ≤ 4 pagine, `passages()` sceglie le righe per radici condivise con la domanda al posto dell'estrazione via modello, risposta Markdown in streaming: 1 chiamata, 2 nei seguiti); **Ricerca profonda** (`deep`: pianificazione, estrazione, due giri, report JSON per lo studio con "## Ripasso" e analisi stabilito/incerto/inferito). Nomi in UI: Chat, Ricerca, Ricerca profonda.
@@ -356,7 +405,8 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
 
 ## Prossimi passi
-- Problemi aperti della QA Fase 7.5 (`docs/QA_REPORT.md`, sezione 6): ritarare gli intenti di `task.ts` durante la prova dal vivo della Fase 4.5; correggere la premessa di `e2e/portable.spec.ts` (#92) e il feedback obbligatorio sulle opzioni sbagliate dei quiz (#70).
+- Da decidere con l'utente: commit su `fase8` del lavoro non committato (SearXNG integrato + correzioni del 2026-11-26); push del branch e, solo su conferma, del tag `v1.0.0` (pubblica la release).
+- Problemi aperti della QA Fase 7.5 (`docs/QA_REPORT.md`, sezione 6): ritarare gli intenti di `task.ts` durante la prova dal vivo della Fase 4.5 (#70, #80, #86, #92 chiusi).
 - Prova dal vivo della Fase 7 con un modello grande: qualità e correttezza delle mini-app generate, quante falliscono, tempo di generazione, adattività su più lezioni.
 - Prova dal vivo della Fase 6 con un modello grande e prezzi impostati: qualità delle lacune e delle query, spesa reale rispetto al contatore, quante iterazioni servono di solito, tempo per iterazione.
 - Prova dal vivo della Fase 5 con un modello grande: quante affermazioni risultano verificate su report reali, passaggi copiati alla lettera o parafrasati, contraddizioni vere e false, tempo in più della verifica; controllare che il link `#:~:text=` apra il passaggio nel browser di sistema.
@@ -366,9 +416,18 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
 - Ripetere la Ricerca profonda dal vivo (blocco 3) con un modello grande quando FREELLMAPI e i motori di SearXNG tornano disponibili; valutare copertura, contraddizioni trovate e falsi allarmi del controllo dei numeri.
 - Prova a mano della Fase 3 con un modello reale: allegare un PDF/DOCX e controllare che le citazioni `[n]` puntino al passaggio giusto.
 - Facoltativo: prova dal vivo con un endpoint `https` diretto (es. OpenRouter, modelli gratuiti) e, se disponibile, con una chiave Anthropic.
-- Fase 4 — Research Engine (Normale, Profonda): `SearchProvider` (Brave/Tavily + SearXNG), fetch con SSRF guard, Readability, pipeline a stati, progressi in UI, fonti salvate per chat.
 
 ## Problemi aperti
+- QA finale 2026-11-26, non corretti (dettagli in `docs/QA_FINALE_2026-11-26.md`):
+  - Ultra con un modello senza prezzo: il limite di costo non si applica (solo token), come da ADR 018; la UI mostra "costo sconosciuto".
+  - Ultra: prezzo fissato all'avvio della run; cambiare il modello per fase durante una run può far sottostimare il costo.
+  - Ultra: un'iterazione senza nulla di nuovo (piano non valido, solo pagine già lette) chiude come `complete`; pannello aggiornato solo tra una chiamata e l'altra.
+  - Creazione di un percorso: senza "Interrompi" (fino a 10 min).
+  - Impostazioni: lo stato del SearXNG integrato non mostra avvio in corso o fallito (l'errore arriva alla prima ricerca).
+  - Ricerca normale: "Cerco sul web (1/2)" fisso per tutta la ricerca; la quota per sito conta anche le pagine non lette.
+  - Ricerca profonda: il controllo dei numeri usa i fatti estratti, non le pagine.
+  - Cambiare motore durante una ricerca col motore integrato può riavviarlo fino all'uscita.
+  - Brave resta un'alternativa facoltativa in Impostazioni (non è la soluzione di ricerca; ADR 021).
 - Fase 3, non provato: risposte con citazioni da un modello reale (i modelli piccoli locali possono ignorare il formato `[n]`; la UI mostra comunque la risposta, senza pulsanti).
 - Fase 3, limiti noti (commenti `shortcut:` nel codice, ADR 009, 010 e 011): stemming derivazionale solo per la famiglia -zione/-tto (altre derivazioni, come «nascita/nato», solo tramite la riscrittura del modello); coreano senza analisi morfologica (solo particelle); sinonimi buoni quanto la riscrittura del modello (una chiamata in più per messaggio nelle chat con documenti; qualità non ancora provata con un modello reale); controllo zip bomb sulle dimensioni dichiarate, poi solo timeout del worker (il limite di heap non copre i Buffer); lo stesso file allegato due volte crea due documenti. Risolti in 0.3.1: domande di seguito, sinonimi, parsing nel main process, testo dei PDF CJK. Risolti in 0.3.2: stemming, segmentazione CJK.
 - Fase 2, prove dal vivo mancanti: nessun endpoint `https` diretto (TLS, regola "chiave solo su https") e nessuna chiamata reale con l'adapter `anthropic`; la prova cloud è passata dal gateway locale FREELLMAPI su `http://127.0.0.1`.
