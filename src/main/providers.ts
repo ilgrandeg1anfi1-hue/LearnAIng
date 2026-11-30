@@ -77,6 +77,8 @@ function openaiCompatible(c: Connection): Provider {
         if (chunk.error) throw fail(c, 'server', chunk.error.message ?? data)
         const reason = chunk.choices?.[0]?.finish_reason
         if (reason === 'length') onTruncated?.()
+        // Blocked by the provider's filter: what came before must not pass as a complete answer (as with Gemini).
+        if (reason === 'content_filter') throw fail(c, 'request', 'finish reason content_filter')
         if (typeof reason === 'string' && reason) finished = true
         const text = chunk.choices?.[0]?.delta?.content
         if (typeof text === 'string' && text) yield text
@@ -112,6 +114,7 @@ function anthropic(c: Connection): Provider {
         const event = parse(c, data) as { type?: string; delta?: { type?: string; text?: unknown; stop_reason?: unknown }; error?: { message?: string } }
         if (event.type === 'error') throw fail(c, 'server', event.error?.message ?? data)
         if (event.type === 'message_delta' && event.delta?.stop_reason === 'max_tokens') onTruncated?.()
+        if (event.type === 'message_delta' && event.delta?.stop_reason === 'refusal') throw fail(c, 'request', 'stop reason refusal')
         if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
           yield event.delta.text
         }
@@ -166,7 +169,7 @@ function gemini(c: Connection): Provider {
         if (usage) output = (positive(usage.candidatesTokenCount) ?? 0) + (positive(usage.thoughtsTokenCount) ?? 0)
         const candidate = chunk.candidates?.[0]
         // Thought parts (only sent when asked for) are the model's reasoning, not the answer.
-        for (const part of candidate?.content?.parts ?? []) if (part.thought !== true && typeof part.text === 'string' && part.text) yield part.text
+        for (const part of candidate?.content?.parts ?? []) if (part?.thought !== true && typeof part?.text === 'string' && part.text) yield part.text
         const reason = candidate?.finishReason
         if (typeof reason === 'string' && reason) {
           if (GEMINI_TRUNCATED.includes(reason)) onTruncated?.()
@@ -190,7 +193,7 @@ function gemini(c: Connection): Provider {
         for (const m of models as Listed[]) {
           const name = typeof m?.name === 'string' ? m.name.replace(/^models\//, '') : ''
           // Embedding, TTS-only and other models without generateContent cannot chat.
-          const chats = Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent')
+          const chats = Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent')
           if (name && name.length <= 200 && chats) found.push({ name, context: positive(m.inputTokenLimit) })
         }
         if (typeof nextPageToken !== 'string' || !nextPageToken) break

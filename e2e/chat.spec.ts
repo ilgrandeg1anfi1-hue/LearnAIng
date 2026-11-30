@@ -37,6 +37,11 @@ test('a chat survives a restart and can be continued, renamed and deleted', asyn
   await expect(thread.getByRole('article')).toHaveCount(2)
   await expect(thread.locator('.prose strong')).toHaveText('echo')
   await expect(box).toHaveValue('')
+  // Generated content can be reported (Store policy 11.16): a new issue with version and model, never the chat's text.
+  const report = new URL((await thread.getByRole('link', { name: it['report.content'] }).getAttribute('href'))!)
+  expect(report.origin + report.pathname).toBe('https://github.com/ilgrandeg1anfi1-hue/LearnAIng/issues/new')
+  expect(report.searchParams.get('body')).toContain('mock-model')
+  expect(report.search).not.toContain('fotosintesi')
   // Title = first line of the first message.
   await expect(history(win).getByRole('button', { name: 'Che cos’è la fotosintesi?' })).toBeVisible()
   await app.close()

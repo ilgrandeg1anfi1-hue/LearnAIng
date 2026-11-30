@@ -69,7 +69,9 @@ export async function startMockProvider() {
       if (/You design one interactive lesson|You write one self-contained interactive mini-app/.test(systems)) {
         requests.push({ model, lesson: true, system: systems, user: last })
         const app = /Title: Sonda/.test(last) ? probe(`http://${req.headers.host}`) : PRACTICE
-        const content = systems.includes('You design one interactive lesson') ? JSON.stringify(LESSON) : '```html\n' + app + '\n```'
+        // PIANOROTTO: a model that cannot write a valid plan (prose, also when asked again).
+        const plan = messages.some((m) => m.content.includes('PIANOROTTO')) ? 'Ecco la lezione, spiegata a parole.' : JSON.stringify(LESSON)
+        const content = systems.includes('You design one interactive lesson') ? plan : '```html\n' + app + '\n```'
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.end(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`)
         return

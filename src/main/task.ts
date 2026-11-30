@@ -19,7 +19,7 @@ export type Web = 'none' | Mode
 export type SendMode = 'auto' | 'chat' | Mode
 export const sendModes: readonly SendMode[] = ['auto', 'chat', 'normal', 'deep']
 const webs: readonly Web[] = ['none', 'normal', 'deep']
-const fallbacks = ['noEngine', 'searchFailed'] as const
+const fallbacks = ['noEngine', 'searchFailed', 'lessonFailed'] as const
 
 export type Task = {
   intents: Intent[]
@@ -257,7 +257,7 @@ export function taskPrompt(task: Task): string {
     task.simple && SIMPLER,
     task.chart !== 'no' && `${CHART_WHEN[task.chart]}\n${CHART_FORMAT}`,
     task.exercises !== 'no' && `${EXERCISES_WHEN[task.exercises]}\n${EXERCISE_FORMAT}`,
-    task.fallback && FALLBACK
+    task.fallback && task.fallback !== 'lessonFailed' && FALLBACK
   ]
     .filter(Boolean)
     .join('\n')

@@ -178,6 +178,9 @@ describe('adaptive difficulty', () => {
     expect(outcomes(l, [{ block: 2, choice: 1 }], [{ step: 3, state: null, right: 2, wrong: 1 }])).toEqual([true, true, true, false])
     expect(outcomes(l, [{ block: 2, choice: -1 }], [])).toEqual([false])
     expect(outcomes(l, [{ block: 0, choice: 0 }], [])).toEqual([]) // not a quiz step
+    // Counts from a damaged or hand-made import: no RangeError (audit 2026-11-30), no huge arrays.
+    expect(outcomes(l, [], [{ step: 3, state: null, right: -1, wrong: 1.5 }])).toEqual([])
+    expect(outcomes(l, [], [{ step: 3, state: null, right: 1e12, wrong: 0 }])).toHaveLength(1000)
   })
 
   it('mistakes: what went wrong, for the next lesson', async () => {

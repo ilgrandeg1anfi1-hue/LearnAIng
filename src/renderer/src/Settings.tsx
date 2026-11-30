@@ -369,7 +369,7 @@ const ModelRow = memo(function ModelRow({
             }}
           />
         </td>
-        <th scope="row">{m.name}</th>
+        <th scope="row" title={m.name}>{m.name}</th>
         <NumberCell t={t} heading={t('models.context')} model={m.name} value={m.context} step={1} integer onSave={(v) => save(m, { context: v })} />
         <NumberCell t={t} heading={t('models.costIn')} model={m.name} value={m.cost_in} step={0.01} onSave={(v) => save(m, { cost_in: v })} />
         <NumberCell t={t} heading={t('models.costOut')} model={m.name} value={m.cost_out} step={0.01} onSave={(v) => save(m, { cost_out: v })} />
@@ -567,7 +567,7 @@ function SearchSettings({ engine, t, run, busy }: { engine: SearchEngine | null;
       {kind === 'brave' && (
         <label>
           {t('search.key')}
-          {!changed && engine?.has_key && <span className="key-state set"> ● {t('provider.keySet')}</span>}
+          {!changed && engine?.has_key && <span className="key-state set"> <span aria-hidden="true">● </span>{t('provider.keySet')}</span>}
           <input type="password" value={key} autoComplete="off" spellCheck={false} placeholder={t('provider.keyPlaceholder')} onChange={(e) => setKey(e.target.value)} />
         </label>
       )}

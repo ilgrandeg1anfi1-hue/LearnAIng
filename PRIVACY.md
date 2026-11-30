@@ -12,6 +12,7 @@ The app makes network requests only in the cases below. Each one follows from so
 - **Web pages:** research downloads the public pages found by search, and up to three URLs written in your question. Each site sees your IP address and a User-Agent that contains "LearnAIng". No cookies are sent or stored. These requests do not use the system proxy.
 - **Local servers:** "Find local servers" only checks 127.0.0.1 on the default ports of Ollama (11434) and LM Studio (1234). Nothing leaves the PC.
 - **Links:** a web link opens in your browser only after you confirm the host and address shown.
+- **Report content:** the link under each answer opens a new GitHub issue in your browser, after the same confirmation. The link carries only the app version and the model name; nothing is sent unless you write and submit the issue yourself, and GitHub's privacy policy applies to it.
 
 ## Unencrypted connections
 

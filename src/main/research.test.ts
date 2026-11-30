@@ -641,6 +641,22 @@ describe('QA 2026-11-23 regressions', () => {
     expect(taken.map((p) => p.url)).toEqual(['https://news.test/a?utm_source=x&id=2', 'https://news.test/a?id=3'])
   })
 
+  it("a page that fails to download gives its site's slot back to the next result of that site (audit 2026-11-30)", async () => {
+    const reader = new Reader(
+      {
+        search: async () => [],
+        read: async (url) => {
+          if (url.endsWith('/broken')) throw new Error('timeout')
+          return { url, title: '', text: url.endsWith('/empty') ? ' ' : 'testo' }
+        },
+        signal: new AbortController().signal
+      },
+      1
+    )
+    const pages = await reader.read(['https://w.test/broken', 'https://w.test/empty', 'https://w.test/good'].map((url) => ({ url, title: '' })), 3, () => {})
+    expect(pages.map((p) => p.url)).toEqual(['https://w.test/good'])
+  })
+
   it('the Reader drops a result that redirects to a page already read: no duplicate source', async () => {
     const moved: Record<string, string> = { 'https://old.test/a': 'https://new.test/a', 'https://short.test/x': 'https://new.test/a' }
     const reader = new Reader({ search: async () => [], read: async (url) => ({ url: moved[url] ?? url, title: '', text: 'testo' }), signal: new AbortController().signal }, 10)

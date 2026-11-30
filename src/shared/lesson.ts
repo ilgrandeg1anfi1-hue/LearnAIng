@@ -41,7 +41,9 @@ export function outcomes(lesson: Lesson, answers: QuizAnswer[], progress: AppPro
     const a = answers.find((x) => x.block === i)
     return a ? [a.choice >= 0 && s.choices[a.choice]?.correct === true] : []
   })
-  const apps = progress.flatMap((p) => [...Array<boolean>(p.right).fill(true), ...Array<boolean>(p.wrong).fill(false)])
+  // The counts may come from an imported file: whole numbers only, capped (the level only needs their ratio).
+  const count = (n: number) => (Number.isInteger(n) && n > 0 ? Math.min(n, 1000) : 0)
+  const apps = progress.flatMap((p) => [...Array<boolean>(count(p.right)).fill(true), ...Array<boolean>(count(p.wrong)).fill(false)])
   return [...quiz, ...apps]
 }
 

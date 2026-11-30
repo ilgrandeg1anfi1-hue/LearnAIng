@@ -445,7 +445,7 @@ export function reportMessages(question: string, sources: Source[], conflicts: s
         languageRule(question),
         FORMAT,
         'Open with the direct answer in one or two sentences, then build it up step by step in short sections with Markdown headings (## …) that fit the question: start from the fundamentals, define technical terms the first time, give concrete examples, show how the key concepts connect, and go on to the advanced points. Use everything relevant the sources offer: coverage matters. It answers the question; it is not a discussion of the sources: never write "source 2 says".',
-        'Take every number, date and name from the sources as written: never compute or guess one. Where sources disagree (see <conflicts> if given), give the best-supported value and name the alternative with its sources.',
+        'Take every number, date and name from the sources as written: never compute or guess one. Where sources disagree (see <conflicts> if given), give the best-supported value and name the alternative with its sources. Where the sources do not cover a point the question needs, say so in the report itself instead of filling the gap.',
         "End the report with a review section (a heading such as \"## Ripasso\" in the question's language): the key points as a short list, then three questions to test understanding.",
         `Then write a line with exactly ${ANALYSIS_MARK} and, after it, the analysis in Markdown for readers who want to check the report: what is well established (several independent sources agree), what is uncertain or disputed, what is your inference rather than stated by a source, how reliable the sources look, and what they leave unanswered.`,
         'Cite every claim right after it with its source numbers in square brackets, like [1] or [2, 3]. Cite only these numbers; no list of sources at the end (the app shows it).',
@@ -574,20 +574,22 @@ export class Reader {
       if (!batch.length) break
       rest = rest.slice(rest.indexOf(batch.at(-1)!) + 1)
       const read = await pool(batch, READ_PARALLEL, async (r) => {
+        // A page that gives nothing frees its site's slot for the next result of that site (take() counted it).
+        const skip = () => void this.hosts.set(host(r.url), (this.hosts.get(host(r.url)) ?? 1) - 1)
         try {
           const page = await this.deps.read(r.url)
-          if (!page.text.trim()) return undefined
+          if (!page.text.trim()) return skip()
           // Redirected (a moved page, a short link): the page it landed on is read once too.
           const landed = key(page.url)
           if (landed !== key(r.url)) {
-            if (this.seen.has(landed)) return undefined
+            if (this.seen.has(landed)) return skip()
             this.seen.add(landed)
           }
           onRead()
           return { ...page, title: (page.title || r.title || host(page.url)).slice(0, 300) }
         } catch {
           this.deps.signal.throwIfAborted()
-          return undefined
+          return skip()
         }
       })
       pages.push(...read.filter((p): p is Page => p !== undefined))

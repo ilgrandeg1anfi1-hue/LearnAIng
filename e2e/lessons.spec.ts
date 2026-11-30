@@ -116,3 +116,16 @@ test('an interactive lesson: plan, quiz feedback, sandboxed mini-apps, saved pro
   expect(plan.user).toContain('"Quanto fa 1/2 + 1/4?": answered 2/6 instead of 3/4')
   await app.close()
 })
+
+test('Automatica: a lesson the model cannot plan still gets an answer, flagged (audit 2026-11-30)', async () => {
+  const { app, win } = await launch(test.info().outputPath('data'))
+  await addMockProvider(win, mock.url)
+  await win.getByRole('textbox', { name: it['composer.label'] }).fill('Fammi una lezione interattiva sulle frazioni PIANOROTTO')
+  await win.getByRole('button', { name: it['composer.send'] }).click()
+  const answer = win.locator('article.message.assistant')
+  await expect(answer.getByText(it['task.lessonFailed'])).toBeVisible()
+  await expect(answer.locator('.prose strong')).toHaveText('echo') // the chat answer
+  await expect(win.getByRole('alert')).toHaveCount(0)
+  await idle(win)
+  await app.close()
+})

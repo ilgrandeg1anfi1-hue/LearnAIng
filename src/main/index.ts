@@ -734,7 +734,15 @@ app.whenReady().then(() => {
         engine: getSearchEngine(db) !== null || bundled !== null
       })
       // An interactive lesson instead of a chat answer (ADR 019): never with the web (task.ts).
-      if (task.lesson) return runLesson(id, content as string, chat.model_id, saved, task, context, sender as WebContents)
+      if (task.lesson) {
+        try {
+          return await runLesson(id, content as string, chat.model_id, saved, task, context, sender as WebContents)
+        } catch (e) {
+          // Automatica chose the lesson by itself: a plan the model could not write still gets an answer, flagged.
+          if (!task.auto || !(e instanceof Error && e.message === t('lesson.bad'))) throw e
+          task = { ...task, lesson: false, fallback: 'lessonFailed' }
+        }
+      }
       let result: (Report & { sources: Source[]; reply: Reply }) | undefined
       if (task.web !== 'none') {
         const controller = new AbortController()
@@ -1091,7 +1099,8 @@ app.whenReady().then(() => {
       if (!hit) continue
       const { name, kind, base_url } = hit.preset
       const p = listProviders(db).find((p) => p.base_url === base_url) ?? createProvider(db, { name, kind, base_url })
-      syncModels(db, p.id, hit.models)
+      // An empty list would delete every model and unpin the chats using them (as in providers:refresh): keep them.
+      if (hit.models.length) syncModels(db, p.id, hit.models)
       found.push(name)
     }
     return found

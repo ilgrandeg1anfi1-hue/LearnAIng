@@ -35,6 +35,12 @@ const languages = { it: 'Italiano', en: 'English' } as const
 const titleOf = (text: string) => [...text.split('\n')[0].trim()].slice(0, 80).join('')
 // Electron wraps errors from main as "Error invoking remote method '<channel>': Error: <message>".
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']*': (\w*Error: )?/, '')
+/**
+ * Where users report inappropriate generated content (Microsoft Store policy 11.16): a new GitHub issue, opened in the
+ * browser after the usual link confirmation. Only the version and the model go in the link: the user pastes the content.
+ */
+const reportHref = (t: T, version: string, model: string | null) =>
+  `https://github.com/ilgrandeg1anfi1-hue/LearnAIng/issues/new?${new URLSearchParams({ title: t('report.title'), body: t('report.body', { version, model: model ?? '?' }) })}`
 
 export default function App() {
   const [version, setVersion] = useState('')
@@ -155,7 +161,8 @@ export default function App() {
     []
   )
 
-  if (!prefs) return null
+  // Settings failed to load: say so instead of an empty window (the rest of the UI needs them).
+  if (!prefs) return error ? <div className="error" role="alert"><p>{t('error.generic', { message: error })}</p></div> : null
   const enabled = models.filter((m) => m.enabled)
   // What Automatic stands for here: the chat model chosen in Settings, else the router's choice.
   const auto = candidates(enabled, 'chat', null, pinsOf(prefs), documents.length > 0)[0]
@@ -205,7 +212,12 @@ export default function App() {
         setUltra(run)
       }
     } catch (e) {
-      if (seq === openSeq.current) fail(e)
+      if (seq === openSeq.current) {
+        // Never the previous chat's messages under this chat's title.
+        setMessages([])
+        setDocuments([])
+        fail(e)
+      }
     }
     composer.current?.focus()
   }
@@ -534,8 +546,8 @@ export default function App() {
                 return (
                   <li key={c.id} className={current ? 'active' : undefined}>
                     <button className="open" aria-current={current ? 'page' : undefined} onClick={() => showCourse(c.id)} disabled={sending}>
-                      <span>{c.title}</span>
-                      <span className="count" aria-label={t('course.progress', { understood: String(c.understood), topics: String(c.topics) })}>
+                      <span title={c.title}>{c.title}</span>
+                      <span className="count" role="img" aria-label={t('course.progress', { understood: String(c.understood), topics: String(c.topics) })}>
                         {c.understood}/{c.topics}
                       </span>
                     </button>
@@ -589,7 +601,7 @@ export default function App() {
                       onClick={() => openChat(c.id)}
                       disabled={sending}
                     >
-                      <span>{c.title}</span>
+                      <span title={c.title}>{c.title}</span>
                     </button>
                     <button
                       className="icon"
@@ -663,7 +675,14 @@ export default function App() {
         {error && (
           <div className="error" role="alert">
             <p>{t('error.generic', { message: error })}</p>
-            <button onClick={() => setError('')}>{t('error.dismiss')}</button>
+            <button
+              onClick={() => {
+                setError('')
+                composer.current?.focus() // the button goes away with the message: focus must not fall to the page
+              }}
+            >
+              {t('error.dismiss')}
+            </button>
           </div>
         )}
 
@@ -783,6 +802,9 @@ export default function App() {
                           {m.sources.length > 0 && <Sources sources={m.sources} label={t('research.sources', { count: String(m.sources.length) })} />}
                           <EvidenceSummary message={m} t={t} onOpen={(b) => openChecks(m.id, b)} />
                           <ReplyNotes message={m} t={t} />
+                          <a className="report-content" href={reportHref(t, version, m.model)} target="_blank" rel="noreferrer">
+                            {t('report.content')}
+                          </a>
                           {topic && (
                             <button type="button" className="save-note quiet" onClick={() => void saveToNotes(m)} disabled={savedNote === m.id}>
                               {t(savedNote === m.id ? 'course.noteSaved' : 'course.saveNote')}

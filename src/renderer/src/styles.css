@@ -1319,7 +1319,7 @@ button.destructive:hover:not(:disabled),
 }
 
 .key-state.set > [aria-hidden] {
-  color: #30a46c;
+  color: var(--ok);
 }
 
 .provider-actions.confirm p {
@@ -1693,7 +1693,8 @@ button.destructive:hover:not(:disabled),
 
 /* Narrow windows: model and mode pickers fill the row; the keyboard hint would wrap it to a second line. */
 @media (max-width: 760px) {
-  .composer-meta .hint {
+  /* Not the warnings (a small model for study): they are the only place that says so. */
+  .composer-meta .hint:not(.warning) {
     display: none;
   }
 }
@@ -2660,6 +2661,19 @@ button.destructive:hover:not(:disabled),
   color: var(--ink);
 }
 
+/* Policy 11.16 of the Microsoft Store: generated content can be reported. Quiet, under every answer. */
+.report-content {
+  display: inline-block;
+  margin: 0.25rem 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.report-content:hover,
+.report-content:focus-visible {
+  color: var(--ink);
+}
+
 /* Claim check of a research answer (ADR 017): the line under the answer and the panel beside the thread. */
 .evidence-summary {
   margin: 0.5rem 0 0;
@@ -2823,6 +2837,8 @@ button.destructive:hover:not(:disabled),
   border: 1px solid var(--line);
   border-radius: 12px;
   font-size: 0.875rem;
+  /* A source without a title shows its URL: no sideways scroll of the whole thread. */
+  overflow-wrap: anywhere;
 }
 
 .ultra h3 {

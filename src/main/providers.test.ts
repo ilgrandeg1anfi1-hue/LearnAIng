@@ -220,6 +220,16 @@ describe('anthropic', () => {
     expect(cut).toBe(1)
   })
 
+  it('a refusal is an error, not a complete answer (audit 2026-11-30)', async () => {
+    handler = (_req, res) =>
+      events(res, [
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Non posso' } },
+        { type: 'message_delta', delta: { stop_reason: 'refusal' } },
+        { type: 'message_stop' }
+      ])
+    await expect(collect(anthropic().stream(chat, { model: 'c', maxTokens: 10 }))).rejects.toMatchObject({ code: 'request' })
+  })
+
   it('json mode goes in the system prompt', async () => {
     handler = (_req, res) => events(res, [{ type: 'message_stop' }])
     await collect(anthropic().stream(chat, { model: 'c', maxTokens: 10, json: true }))
@@ -438,6 +448,11 @@ describe('openai-compatible: a stream cut off (QA 2026-11-23)', () => {
       res.end(`data: ${JSON.stringify(delta('Il '))}\n\ndata: ${JSON.stringify(delta('mondo'))}\n\n`)
     }
     await expect(collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).rejects.toMatchObject({ code: 'network' })
+  })
+
+  it('an answer stopped by the content filter is an error, not a complete answer (audit 2026-11-30)', async () => {
+    handler = (_req, res) => events(res, [delta('Il '), { choices: [{ delta: {}, finish_reason: 'content_filter' }] }])
+    await expect(collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).rejects.toMatchObject({ code: 'request' })
   })
 
   it('a finish reason without [DONE] is a complete answer', async () => {
