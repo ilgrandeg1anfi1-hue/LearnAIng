@@ -67,6 +67,10 @@ test('an interactive lesson: plan, quiz feedback, sandboxed mini-apps, saved pro
   const text = await probe.textContent()
   expect(text).not.toContain('OPEN')
   for (const k of ['parent', 'top', 'storage', 'cookie', 'indexeddb', 'popup', 'api']) expect(text).toContain(`${k}:blocked`)
+  // It cannot turn its own frame into another mini-app of the lessons (audit B-11): the probe is still there.
+  await frameOf(win, 'Sonda').getByRole('button', { name: 'Cambia' }).click()
+  await win.waitForTimeout(1000)
+  await expect(frameOf(win, 'Sonda').locator('#out')).toContainText('done:yes')
   // Its frame toward a web page: CSP and the request filter stop it, the page stays.
   await frameOf(win, 'Sonda').getByRole('button', { name: 'Esci' }).click()
   await win.waitForTimeout(3000) // a request or ICE connection that got through would have reached the mock by now

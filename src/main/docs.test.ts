@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { citedNumbers } from '../shared/citations'
-import { chunk, DocError, excerptsPrompt, fence, ftsQuery, MAX_FILE_BYTES, normalize, parse, toChunks, zipDeclaredSize } from './docs'
+import { chunk, DocError, excerptsPrompt, fence, ftsQuery, MAX_FILE_BYTES, normalize, parse, toChunks, zipUnzippedSize } from './docs'
 import { addDocument, addMessage, createChat, deleteChat, deleteDocument, listDocuments, listMessages, migrate, migrations, searchChunks } from './store'
 import { cjkPdf, docx, pdf, zip } from './test-fixtures'
 
@@ -70,10 +70,27 @@ describe('parse', () => {
     const end = bomb.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
     const firstEntry = bomb.readUInt32LE(end + 16)
     bomb.writeUInt32LE(0x7fffffff, firstEntry + 24) // uncompressed size of the first entry
-    expect(zipDeclaredSize(docx(['x']))).toBeLessThan(2000)
+    expect(zipUnzippedSize(docx(['x']), 2000)).toBeLessThan(2000)
     expect(await code(parse('bomba.docx', bomb))).toBe('tooBig')
     bomb.writeUInt32LE(0xffffffff, firstEntry + 24) // ZIP64 marker
     expect(await code(parse('bomba.docx', bomb))).toBe('tooBig')
+  })
+
+  // The declared sizes are the archive's word: JSZip inflates whole entries outside the worker's heap cap (audit MEDIA-4).
+  it('rejects DOCX whose contents declare small sizes but inflate past the limit', async () => {
+    const real = docx(['Uno', 'Due'], true)
+    expect((await parse('vero.docx', real)).parts[0].text).toBe('Uno\n\nDue') // deflated entries, like Word writes them
+    expect(zipUnzippedSize(real, 100_000)).toBe(zipUnzippedSize(docx(['Uno', 'Due']), 100_000))
+    const bomb = zip({ 'word/document.xml': '\0'.repeat(1_000_000) }, true)
+    const end = bomb.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
+    bomb.writeUInt32LE(1, bomb.readUInt32LE(end + 16) + 24) // declares 1 byte
+    expect(bomb.length).toBeLessThan(5_000)
+    expect(zipUnzippedSize(bomb, 64 * 1024)).toBe(Infinity)
+    expect(zipUnzippedSize(bomb, 2_000_000)).toBe(1_000_000)
+    const cut = Buffer.from(real)
+    const entry = cut.readUInt32LE(cut.readUInt32LE(cut.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])) + 16) + 42)
+    cut.fill(0xff, entry + 30 + cut.readUInt16LE(entry + 26), entry + 40 + cut.readUInt16LE(entry + 26)) // broken deflate data
+    expect(() => zipUnzippedSize(cut, 100_000)).toThrow(expect.objectContaining({ code: 'corrupt' }))
   })
 })
 

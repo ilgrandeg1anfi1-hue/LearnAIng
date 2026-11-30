@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -50,6 +51,100 @@ const tables = (db: DatabaseSync) =>
   (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((r) => r.name)
 
 describe('migrations', () => {
+  it('15 rebuilds providers for Gemini without losing keys, models or pinned chats, and keeps the cascades', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db, migrations.slice(0, 14))
+    db.exec('PRAGMA foreign_keys = ON')
+    const p = createProvider(db, { name: 'OpenAI', kind: 'openai-compatible', base_url: 'https://api.openai.com/v1' })
+    setProviderKey(db, p.id, new Uint8Array([1, 2, 3]))
+    syncModels(db, p.id, [{ name: 'gpt-x', context: 1000 }])
+    const model = listModels(db)[0]
+    const chat = createChat(db, 'c')
+    setChatModel(db, chat.id, model.id)
+    expect(() => createProvider(db, { name: 'G', kind: 'gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta' })).toThrow(/CHECK/)
+
+    migrate(db)
+    expect(version(db)).toBe(migrations.length)
+    expect(Number(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys)).toBe(1) // put back as it was
+    expect(listProviders(db)).toEqual([{ ...p, has_key: true }])
+    expect([...getProviderKey(db, p.id)!]).toEqual([1, 2, 3])
+    expect(listModels(db)).toEqual([model])
+    expect(getChat(db, chat.id)?.model_id).toBe(model.id)
+    const g = createProvider(db, { name: 'G', kind: 'gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta' })
+    expect(g.kind).toBe('gemini')
+    expect(() => db.prepare("INSERT INTO providers (name, kind, base_url) VALUES ('x', 'other', 'https://x')").run()).toThrow(/CHECK/)
+
+    deleteProvider(db, p.id)
+    expect(getProviderKey(db, p.id)).toBeUndefined()
+    expect(listModels(db)).toEqual([])
+    expect(getChat(db, chat.id)?.model_id).toBeNull()
+  })
+
+  it('a migration that breaks a foreign key is rolled back', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db)
+    const bad = [...migrations, 'INSERT INTO provider_keys (provider_id, key) VALUES (999, x\'00\');']
+    expect(() => migrate(db, bad)).toThrow(/foreign key/)
+    expect(version(db)).toBe(migrations.length)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM provider_keys').get()?.n).toBe(0)
+  })
+
+  it('15: an error halfway rolls the rebuild back, and the next start completes it', () => {
+    const db = new DatabaseSync(':memory:')
+    migrate(db, migrations.slice(0, 14))
+    const p = createProvider(db, { name: 'OpenAI', kind: 'openai-compatible', base_url: 'https://api.openai.com/v1' })
+    setProviderKey(db, p.id, new Uint8Array([7]))
+    const before = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'providers'").get()
+    expect(() => migrate(db, [...migrations.slice(0, 14), `${migrations[14]}\nINSERT INTO providers (name, kind, base_url) VALUES (NULL, 'x', 'y');`])).toThrow()
+    expect(version(db)).toBe(14)
+    expect(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'providers'").get()).toEqual(before)
+    expect(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'providers_new'").get()).toBeUndefined()
+    expect(listProviders(db)).toEqual([{ ...p, has_key: true }])
+    migrate(db)
+    expect(version(db)).toBe(migrations.length)
+    expect([...getProviderKey(db, p.id)!]).toEqual([7])
+  })
+
+  it('15: a process killed in the middle of the rebuild leaves version 14 intact, and the next start migrates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'learnaing-kill-'))
+    const file = join(dir, 'learnaing.db')
+    const db = new DatabaseSync(file)
+    migrate(db, migrations.slice(0, 14))
+    const p = createProvider(db, { name: 'OpenAI', kind: 'openai-compatible', base_url: 'https://api.openai.com/v1' })
+    setProviderKey(db, p.id, new Uint8Array([1, 2, 3]))
+    // Enough rows that a 1-page cache spills the rebuild to the file before the commit: a real half-written state.
+    syncModels(db, p.id, Array.from({ length: 2000 }, (_, i) => ({ name: `model-${i}-${'x'.repeat(100)}` })))
+    const models = listModels(db)
+    db.close()
+    const child = spawn(process.execPath, [
+      '-e',
+      `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]);
+       db.exec('PRAGMA foreign_keys = OFF; PRAGMA cache_size = 1; BEGIN IMMEDIATE'); db.exec(process.argv[2]);
+       process.stdout.write('ready'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)`,
+      file,
+      migrations[14]
+    ])
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on('data', () => resolve())
+      child.on('exit', (code) => reject(new Error(`child exited with ${code}`)))
+    })
+    expect(existsSync(`${file}-journal`)).toBe(true) // the rebuild is on disk, uncommitted
+    child.kill('SIGKILL')
+    await new Promise((resolve) => child.on('exit', resolve))
+
+    const after = openDb(file)
+    try {
+      expect(version(after)).toBe(migrations.length)
+      expect(after.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+      expect(listProviders(after)).toEqual([{ ...p, has_key: true }])
+      expect([...getProviderKey(after, p.id)!]).toEqual([1, 2, 3])
+      expect(listModels(after)).toEqual(models)
+    } finally {
+      after.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('bring a new database to the latest version', () => {
     const db = new DatabaseSync(':memory:')
     migrate(db)
@@ -127,6 +222,13 @@ describe('openDb', () => {
     const file = join(dir, 'busy.db')
     const db = openDb(file)
     expect(db.prepare('PRAGMA busy_timeout').get()?.timeout).toBe(5000)
+    db.close()
+  })
+
+  // VACUUM and big sorts would otherwise write a plaintext copy of the data to %TEMP%, outside the data folder.
+  it('keeps temporary data in memory', () => {
+    const db = openDb(join(dir, 'temp.db'))
+    expect(db.prepare('PRAGMA temp_store').get()?.temp_store).toBe(2)
     db.close()
   })
 })

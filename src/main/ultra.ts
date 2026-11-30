@@ -7,7 +7,7 @@
 // and the spending after every call, so a run resumed after a crash continues from its last iteration and its budgets.
 // Same rules as research.ts: no tools, URLs only from search results or the question, pages fenced. No electron import.
 import type { Phase } from '../shared/router'
-import { OUT, PAGE_CHARS, micros, pagesPerIteration, tokensOf, type Price, type StopReason, type UltraLimits, type UltraStage, type Used } from '../shared/ultra'
+import { OUT, PAGE_CHARS, denseChars, micros, pagesPerIteration, tokensIn, tokensOf, type Price, type StopReason, type UltraLimits, type UltraStage, type Used } from '../shared/ultra'
 import { fence } from './docs'
 import type { ChatMessage } from './providers'
 import {
@@ -64,8 +64,19 @@ export type UltraState = {
 
 export type UltraProgress = { stage: UltraStage; iteration: number; used: Used; sources: { url: string; title: string }[]; gaps: string[] }
 
-/** One model request. `onAttempt` before each model tried: charges the input, returns the max output tokens (throws when the budget is gone). */
-export type Call = { phase: Phase; messages: ChatMessage[]; stream: boolean; signal: AbortSignal; onAttempt: () => number; onDelta: (text: string) => void }
+/**
+ * One model request. `onAttempt` before each model tried: charges the input, returns the max output tokens (throws when
+ * the budget is gone). `onOutputTokens`: the output the provider billed (thinking included), when it reports it.
+ */
+export type Call = {
+  phase: Phase
+  messages: ChatMessage[]
+  stream: boolean
+  signal: AbortSignal
+  onAttempt: () => number
+  onDelta: (text: string) => void
+  onOutputTokens: (tokens: number) => void
+}
 
 export type UltraDeps = {
   ask: (call: Call) => Promise<string>
@@ -261,12 +272,13 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
   /** One metered model call; `cap`: its own output limit. */
   const ask = async (phase: Phase, messages: ChatMessage[], cap: number, stream = false): Promise<string> => {
     check()
-    const input = tokensOf(messages.reduce((n, m) => n + m.content.length, 0))
+    const input = messages.reduce((n, m) => n + tokensIn(m.content), 0)
     const call = new AbortController()
     let allowed = 0
     let bound: 'cap' | 'tokens' | 'cost' = 'cap'
     let written = 0
     let reply = ''
+    let dense = 0 // CJK characters of reply, counted per delta: rescanning the whole reply at every delta is quadratic
     const close = () => {
       meter.close(written, allowed)
       allowed = written = 0
@@ -281,6 +293,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
           if (allowed) close() // the previous model failed: what it did not write is free again
           check()
           reply = ''
+          dense = 0
           ;({ allowed, bound } = meter.open(input, cap))
           used.calls++
           save()
@@ -288,11 +301,18 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
         },
         onDelta: (d) => {
           reply += d
+          dense += denseChars(d)
           // Never charged past `allowed`: the provider got it as max_tokens and cannot bill more.
-          const out = Math.min(allowed, tokensOf(reply.length))
+          const out = Math.min(allowed, dense + tokensOf(reply.length - dense))
           meter.write(written, out)
           written = out
           if (out >= allowed && !call.signal.aborted) call.abort(bound === 'cap' ? CUT : new BudgetStop(bound, reply))
+        },
+        // The billed count replaces the estimate (thinking tokens are billed but never streamed), still capped at `allowed`.
+        onOutputTokens: (n) => {
+          const out = Math.min(allowed, n)
+          meter.write(written, out)
+          written = out
         }
       })
     } catch (e) {
@@ -319,7 +339,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     deps.progress({ stage, iteration: w.iteration + 1, used: meter.committed(), sources: w.sources.map(({ url, title }) => ({ url, title })), gaps: w.gaps })
   /** What the report and its check will need after the pages read so far: kept before reading one more. */
   const reserve = (w: UltraState) => ({
-    input: tokensOf(w.sources.reduce((n, s) => n + s.text.length, 0) + question.length) + 1_500 + OUT.report + w.sources.length * tokensOf(3_000) + 1_000,
+    input: w.sources.reduce((n, s) => n + tokensIn(s.text), tokensIn(question)) + 1_500 + OUT.report + w.sources.length * tokensOf(3_000) + 1_000,
     out: OUT.report + OUT.verify
   })
   const commit = (w: UltraState) => {
@@ -359,7 +379,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
       extractSlot(async () => {
         const r = reserve(w)
         // Past the reserve, a page is skipped: the report of what is already known matters more than one more page.
-        const short = meter.short(r.input + tokensOf(Math.min(page.text.length, PAGE_CHARS)) + 500, r.out + OUT.extract) ?? (msLeft() < timeReserve ? 'time' : undefined)
+        const short = meter.short(r.input + tokensIn(page.text.slice(0, PAGE_CHARS)) + 500, r.out + OUT.extract) ?? (msLeft() < timeReserve ? 'time' : undefined)
         if (short) {
           skipped ??= short
           return undefined

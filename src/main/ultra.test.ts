@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHARS_PER_TOKEN, estimate, isUltraLimits, micros, OUT, priceOf, tokensOf, ULTRA_DEFAULTS, type Price, type UltraLimits, type Used } from '../shared/ultra'
+import { CHARS_PER_TOKEN, estimate, isUltraLimits, micros, OUT, priceOf, tokensIn, ULTRA_DEFAULTS, type Price, type UltraLimits, type Used } from '../shared/ultra'
 import type { SearchResult } from './search'
 import { BudgetStop, Meter, toGaps, ultra, type Call, type UltraDeps, type UltraState } from './ultra'
 
@@ -55,10 +55,19 @@ type Options = {
   reportPad?: number
   /** Milliseconds between two chunks of a reply. */
   delay?: number
+  /** Hidden thinking tokens billed per call on top of the text, reported after each reply like Gemini does. */
+  thinking?: number
   /** Called at the start of every model call, before anything is sent. */
   onCall?: (c: Call, kind: string) => void
   /** A reply the engine aborted mid-stream (not a cancel): its kind and the max_tokens it had. */
   onCut?: (kind: string, max: number) => void
+}
+
+// What the fake provider bills, independently of tokensIn: Han, kana and Hangul about a token each, the rest CHARS_PER_TOKEN characters a token.
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
+const bill = (text: string) => {
+  const cjk = text.match(CJK)?.length ?? 0
+  return cjk + Math.ceil((text.length - cjk) / CHARS_PER_TOKEN)
 }
 
 /** Fake deps with an independent ledger of what the "provider" would bill: input + output, output never past max_tokens. */
@@ -99,7 +108,7 @@ function fake(o: Options = {}) {
       const kind = kindOf(c.messages[0].content)
       op(`ask:${kind}`)
       o.onCall?.(c, kind)
-      const input = tokensOf(c.messages.reduce((n, m) => n + m.content.length, 0))
+      const input = c.messages.reduce((n, m) => n + bill(m.content), 0)
       // `retry`: the first model of each report fails after 3 000 characters, as with Automatic's fallback.
       for (let attempt = o.retry && kind === 'report' ? 0 : 1; ; attempt++) {
         const max = c.onAttempt()
@@ -119,12 +128,15 @@ function fake(o: Options = {}) {
             out += chunk
             c.onDelta(chunk)
           }
-          if (attempt > 0) return out
+          if (attempt > 0) {
+            if (o.thinking !== undefined) c.onOutputTokens(bill(out) + o.thinking)
+            return out
+          }
         } catch (e) {
           if (!controller.signal.aborted) o.onCut?.(kind, max)
           throw e
         } finally {
-          const billed = Math.min(max, tokensOf(out.length))
+          const billed = Math.min(max, bill(out) + (o.thinking ?? 0))
           ledger.tokens += billed
           ledger.micros += micros(price, 0, billed)
         }
@@ -194,6 +206,20 @@ describe('ultra: the loop', () => {
 })
 
 describe('ultra: budgets with a fake provider', () => {
+  // Chinese, Japanese and Korean are about one token a character: counted as 3 characters a token, a run spent up to 3× its limit.
+  it('counts CJK text as one token a character, so the limit holds for CJK questions and pages too (audit B-16)', async () => {
+    expect(tokensIn('abcdef')).toBe(2)
+    expect(tokensIn('蜜蜂很重要')).toBe(5)
+    expect(tokensIn('みつばち 벌')).toBe(6) // 4 kana + 1 Hangul + a space (one third of a token, rounded up)
+    expect(tokensIn('𠀀')).toBe(2) // extension B: one character in two UTF-16 units, never under-counted
+    // The meter counts what the provider bills: as characters / 3 it saw a third of the question in every prompt
+    // (35 000 tokens billed for a run it metered well below that).
+    const f = fake()
+    const r = await ultra('为什么蜜蜂对农业很重要'.repeat(300), { ...LIMITS, tokens: 40_000 }, f.deps)
+    expect(r.used.tokens).toBe(f.ledger.tokens)
+    expect(f.ledger.tokens).toBeLessThanOrEqual(40_000)
+  })
+
   it('never spends more tokens than the limit, whether the provider respects max_tokens or not', async () => {
     for (const greedy of [false, true]) {
       for (const tokens of [10_000, 14_000, 20_000, 30_000, 60_000]) {
@@ -206,6 +232,17 @@ describe('ultra: budgets with a fake provider', () => {
         else expect(r.message).toBe('budget')
       }
     }
+  })
+
+  it('charges the output the provider billed (thinking included) in place of the estimate, never twice', async () => {
+    const thinking = fake({ thinking: 500 })
+    const r = await ultra('Perché le api sono importanti?', LIMITS, thinking.deps)
+    expect(r.used.tokens).toBe(thinking.ledger.tokens)
+    const plain = fake()
+    const p = await ultra('Perché le api sono importanti?', LIMITS, plain.deps)
+    expect(p.used.tokens).toBe(plain.ledger.tokens)
+    expect(r.used.calls).toBe(p.used.calls)
+    expect(r.used.tokens - p.used.tokens).toBe(500 * r.used.calls)
   })
 
   it('never spends more than the cost limit', async () => {

@@ -318,10 +318,11 @@ const pageAllowed = (ip: string) => isPublicAddress(ip) || (testLoopback && ip =
  */
 /**
  * `o` (Conoscenza Ultra, ultra.ts): `onAttempt` before each model tried charges the attempt to the run's budgets and
- * returns the most output it may write (it throws when a budget is gone); `onDelta` counts every delta; `signal` cuts
- * the call off (budget or deadline) and is never answered by trying the next candidate.
+ * returns the most output it may write (it throws when a budget is gone); `onDelta` counts every delta;
+ * `onOutputTokens` gets the output the provider billed, when it reports it; `signal` cuts the call off (budget or
+ * deadline) and is never answered by trying the next candidate.
  */
-type AskOptions = { signal?: AbortSignal; onAttempt?: () => number; onDelta?: (delta: string) => void; json?: boolean }
+type AskOptions = { signal?: AbortSignal; onAttempt?: () => number; onDelta?: (delta: string) => void; onOutputTokens?: (tokens: number) => void; json?: boolean }
 
 function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: string) => void) {
   const used = new Set<string>()
@@ -344,7 +345,14 @@ function asker(pinnedId: number | null, signal: AbortSignal, onDelta?: (delta: s
         // Only the streamed answer is shown: a cut-off plan or extract reply just fails validation and is retried.
         const onTruncated = () => (reply.truncated ||= stream)
         // JSON mode for structured replies, unless the caller wants text (a mini-app's HTML, learn.ts).
-        const options = { model: model.name, json: model.json && !stream && o.json !== false, maxTokens, signal: AbortSignal.any([signal, attempt.signal, ...(o.signal ? [o.signal] : [])]), onTruncated }
+        const options = {
+          model: model.name,
+          json: model.json && !stream && o.json !== false,
+          maxTokens,
+          signal: AbortSignal.any([signal, attempt.signal, ...(o.signal ? [o.signal] : [])]),
+          onTruncated,
+          onOutputTokens: o.onOutputTokens
+        }
         for await (const delta of p.stream(messages, options)) {
           attempt.touch()
           text += delta
@@ -559,9 +567,15 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('will-navigate', (e) => e.preventDefault())
   // will-frame-navigate also covers subframes. The only frames allowed: a lesson's mini-app (ADR 019), in a frame of our
   // own page. A mini-app cannot go anywhere else (web pages, data: or file: URLs), nor open frames of its own.
+  // Nor can it turn its frame into another lesson's mini-app (that lesson's saved state would show up in it, audit B-11):
+  // a frame already showing one may only reload it, unless our own page moves it.
   contents.on('will-frame-navigate', (e) => {
     const route = appRoute(e.url)
-    if (e.isMainFrame || !route || !('message' in route) || e.frame?.parent !== contents.mainFrame) e.preventDefault()
+    const shown = e.frame ? appRoute(e.frame.url) : null
+    const moved =
+      shown !== null && 'message' in shown && route !== null && 'message' in route && (shown.message !== route.message || shown.step !== route.step)
+    if (e.isMainFrame || !route || !('message' in route) || e.frame?.parent !== contents.mainFrame || (moved && e.initiator !== contents.mainFrame))
+      e.preventDefault()
   })
   contents.on('will-attach-webview', (e) => e.preventDefault())
   contents.setWindowOpenHandler(({ url }) => {
@@ -613,6 +627,8 @@ app.whenReady().then(() => {
   if (!devUrl) Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
+  // HID, USB and serial devices: none, even one granted before (the permission handlers above do not cover them).
+  session.defaultSession.setDevicePermissionHandler(() => false)
   // The app downloads nothing: a `download` link in model output must not save files behind the link confirmation.
   session.defaultSession.on('will-download', (e) => e.preventDefault())
   // No page of ours talks to the network: providers, search and pages are fetched by main (Node), never by Chromium.
@@ -624,7 +640,8 @@ app.whenReady().then(() => {
   )
   // WebRTC (TURN over TCP) gets past both CSP and the request filter. The window allows it only proxied connections
   // (createWindow), and the only proxy is one that does not exist: no way out (ADR 019, checked by e2e/lessons.spec.ts).
-  void session.defaultSession.setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: devHost ?? '<-loopback>' })
+  // No window before it applies: if it fails, the app quits (the catch below) rather than run without it.
+  const proxied = session.defaultSession.setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: devHost ?? '<-loopback>' })
   // The UI's files, read only from the renderer build folder.
   protocol.handle('learnaing', (request) => {
     const file = request.method === 'GET' ? rendererFile(RENDERER_ROOT, request.url) : null
@@ -1141,9 +1158,11 @@ app.whenReady().then(() => {
     }
   })
 
-  createWindow()
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  return proxied.then(() => {
+    createWindow()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
 }).catch((e) => {
   console.error(e)

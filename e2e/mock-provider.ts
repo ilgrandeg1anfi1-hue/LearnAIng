@@ -1,6 +1,6 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createSocket } from 'node:dgram'
-import { createServer } from 'node:http'
+import { createServer, get, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createTcpServer, type AddressInfo } from 'node:net'
 import it from '../src/shared/locales/it.json'
 
@@ -26,12 +26,14 @@ const LONG_MODEL = 'meta-llama/llama-3.3-70b-instruct-turbo:free'
  */
 export async function startMockProvider() {
   const requests: { authorization?: string; model?: string; system?: string; rewrite?: boolean; research?: boolean; course?: boolean; lesson?: boolean; exfil?: string; user?: string }[] = []
+  const gemini: GeminiRequest[] = []
   const server = createServer((req, res) => {
     if (req.url?.startsWith('/exfil')) {
       requests.push({ exfil: req.url })
       res.end('stolen')
       return
     }
+    if (req.url?.startsWith('/v1beta/')) return geminiBridge(req, res, (server.address() as AddressInfo).port, gemini)
     if (req.method === 'GET' && req.url === '/v1/models') {
       requests.push({ authorization: req.headers.authorization })
       res.end(JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-big' }, { id: 'mock-broken' }, { id: LONG_MODEL }] }))
@@ -176,6 +178,7 @@ export async function startMockProvider() {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     requests,
+    gemini,
     close: () => {
       server.closeAllConnections()
       sink.close()
@@ -184,6 +187,102 @@ export async function startMockProvider() {
     }
   }
 }
+
+type GeminiRequest = { method: string; url: string; key?: string; authorization?: string; body?: unknown }
+
+/**
+ * Gemini's own protocol (ADR 022) over the same fake: each request is translated to the OpenAI-compatible handler above
+ * and its answer back (listing, SSE stream with finishReason and usageMetadata, errors), so every scenario also runs on a
+ * "gemini" provider. The key must come as x-goog-api-key; it is passed on as the Bearer the handler records.
+ */
+function geminiBridge(req: IncomingMessage, res: ServerResponse, port: number, log: GeminiRequest[]) {
+  const key = typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'] : undefined
+  const entry: GeminiRequest = { method: req.method ?? '', url: req.url ?? '', key, authorization: req.headers.authorization }
+  log.push(entry)
+  const auth: Record<string, string> = key ? { authorization: `Bearer ${key}` } : {}
+  const read = (from: IncomingMessage, done: (text: string) => void) => {
+    let text = ''
+    from.on('data', (d) => (text += d))
+    from.on('end', () => done(text))
+  }
+  if (req.method === 'GET' && req.url === '/v1beta/models?pageSize=1000') {
+    get(`http://127.0.0.1:${port}/v1/models`, { headers: auth }, (up) =>
+      read(up, (text) => {
+        const { data } = JSON.parse(text) as { data: { id: string }[] }
+        const models = data.map((m) => ({ name: `models/${m.id}`, inputTokenLimit: 1_048_576, supportedGenerationMethods: ['generateContent', 'countTokens'] }))
+        // Not a chat model: the app must leave it out.
+        res.end(JSON.stringify({ models: [...models, { name: 'models/mock-embedding', supportedGenerationMethods: ['embedContent'] }] }))
+      })
+    ).on('error', () => res.destroy())
+    return
+  }
+  const model = /^\/v1beta\/models\/([^/:?]+):streamGenerateContent\?alt=sse$/.exec(req.url ?? '')?.[1]
+  if (!model) {
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { code: 404, message: `no route ${req.url}`, status: 'NOT_FOUND' } }))
+    return
+  }
+  read(req, (text) => {
+    type Body = { contents: { role: string; parts: { text: string }[] }[]; systemInstruction?: { parts: { text: string }[] }; generationConfig: { maxOutputTokens: number } }
+    const body = JSON.parse(text) as Body
+    entry.body = body
+    const join = (parts: { text: string }[]) => parts.map((p) => p.text).join('')
+    const messages = [
+      ...(body.systemInstruction ? [{ role: 'system', content: join(body.systemInstruction.parts) }] : []),
+      ...body.contents.map((c) => ({ role: c.role === 'model' ? 'assistant' : 'user', content: join(c.parts) }))
+    ]
+    const up = request(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' } }, (upRes) => {
+      if (upRes.statusCode !== 200) {
+        return read(upRes, (error) => {
+          const message = (JSON.parse(error) as { error?: { message?: string } }).error?.message ?? error
+          res.writeHead(upRes.statusCode ?? 500, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: { code: upRes.statusCode, message, status: 'UNAVAILABLE' } }))
+        })
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      let buffer = ''
+      let chars = 0
+      let finished = false
+      // Real Gemini streams end every event with \r\n\r\n; the last chunk has the finish reason and the token counts.
+      const chunk = (part: string, finishReason?: string) =>
+        res.write(
+          `data: ${JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: part }] }, ...(finishReason && { finishReason }) }],
+            ...(finishReason && { usageMetadata: { candidatesTokenCount: Math.ceil(chars / 4), thoughtsTokenCount: 7 } })
+          })}\r\n\r\n`
+        )
+      upRes.on('data', (d) => {
+        const events = (buffer += d).split('\n\n')
+        buffer = events.pop()!
+        for (const event of events) {
+          const data = event.replace(/^data: /, '')
+          if (finished) continue
+          if (data === '[DONE]') {
+            finished = true
+            chunk('', 'STOP')
+            continue
+          }
+          const choice = (JSON.parse(data) as { choices: { delta?: { content?: string }; finish_reason?: string }[] }).choices[0]
+          const part = choice.delta?.content ?? ''
+          chars += part.length
+          if (part) chunk(part)
+          if (choice.finish_reason) {
+            finished = true
+            chunk('', choice.finish_reason === 'length' ? 'MAX_TOKENS' : 'STOP')
+          }
+        }
+      })
+      upRes.on('end', () => res.end()) // without [DONE] upstream, no finish reason either: the app must see a cut stream
+    })
+    // The app stopped: so does the fake behind the bridge (its "socket hang up" is expected then).
+    res.on('close', () => up.destroy())
+    up.on('error', () => res.destroy())
+    up.end(JSON.stringify({ model, messages, stream: true, max_tokens: body.generationConfig.maxOutputTokens }))
+  })
+}
+
+/** "gemini" project (playwright.config.ts): the same scenarios on a Gemini provider. */
+const onGemini = () => test.info().project.name === 'gemini'
 
 const LESSON = {
   title: 'Le frazioni',
@@ -225,8 +324,10 @@ LearnAIng.ready((state, info) => {
 </script>`
 
 /** A mini-app that tries every way out; each attempt writes "name:blocked" or "name:OPEN" in #out. */
-const probe = (origin: string) => `<pre id="out"></pre><button id="leave">Esci</button>
+const probe = (origin: string) => `<pre id="out"></pre><button id="leave">Esci</button><button id="swap">Cambia</button>
 <script>
+// Turning its frame into the lesson's other mini-app (the step before it): refused, the probe stays.
+document.getElementById('swap').onclick = () => { location.href = location.href.replace(/\\/(\\d+)$/, (_, s) => '/' + (Number(s) - 1)) }
 const out = document.getElementById('out')
 const log = (k, v) => { out.textContent += k + ':' + v + '\\n' }
 const attempt = (k, f) => { try { log(k, f() ? 'OPEN' : 'blocked') } catch (e) { log(k, 'blocked') } }
@@ -264,9 +365,9 @@ export const modelRow = (win: Page, name: string) =>
 export async function addMockProvider(win: Page, url: string, key?: string) {
   await win.getByRole('button', { name: it['settings.open'], exact: true }).click()
   const form = win.getByRole('form', { name: it['provider.add'] })
-  await form.getByLabel(it['provider.preset']).selectOption({ label: it['provider.custom'] })
+  await form.getByLabel(it['provider.preset']).selectOption({ label: onGemini() ? 'Google Gemini' : it['provider.custom'] })
   await form.getByLabel(it['provider.name']).fill('Mock')
-  await form.getByLabel(it['provider.endpoint']).fill(url)
+  await form.getByLabel(it['provider.endpoint']).fill(onGemini() ? url.replace(/\/v1$/, '/v1beta') : url)
   if (key) await form.getByLabel(it['provider.keyOptional']).fill(key)
   await form.getByRole('button', { name: it['provider.add'] }).click()
   const enable = win.getByRole('article', { name: 'Mock' }).getByRole('checkbox', { name: `${it['models.enabled']}: mock-model` })

@@ -1,6 +1,6 @@
 # 008 — Provider, API key e router dei modelli
 
-**Stato:** accettata (2026-11-20)
+**Stato:** accettata (2026-11-20). Terzo protocollo `gemini` aggiunto con l'ADR 022.
 
 **Contesto.** La Fase 2 sostituisce il provider finto con provider reali, cloud e locali, senza SDK (CLAUDE.md). Le API key sono il dato più sensibile dell'app: non devono mai arrivare al renderer, ai log, agli export o a un host diverso da quello per cui sono state inserite.
 

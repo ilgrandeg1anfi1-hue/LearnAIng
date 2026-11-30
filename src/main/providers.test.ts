@@ -465,3 +465,141 @@ describe('idleTimeout', () => {
     expect(done.signal.aborted).toBe(false)
   })
 })
+
+describe('gemini', () => {
+  const gemini = (apiKey = KEY) => connect({ kind: 'gemini', baseUrl: base, apiKey })
+  const part = (text: string, finishReason?: string, extra: object = {}) => ({
+    candidates: [{ content: { role: 'model', parts: [{ text }] }, ...(finishReason && { finishReason }) }],
+    ...extra
+  })
+  const status = (code: number, body: unknown) => (_req: IncomingMessage, res: ServerResponse) => {
+    res.writeHead(code, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+
+  it('streams the answer text, skips thought parts, reports billed output and sends the expected request', async () => {
+    handler = (_req, res) =>
+      events(res, [
+        { candidates: [{ content: { role: 'model', parts: [{ text: 'hidden', thought: true }, { text: 'Ciao' }] } }], usageMetadata: { candidatesTokenCount: 1, thoughtsTokenCount: 30 } },
+        part('!', 'STOP', { usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 2, thoughtsTokenCount: 40, totalTokenCount: 54 } })
+      ])
+    const messages: ChatMessage[] = [{ role: 'system', content: 'Be brief.' }, ...chat, { role: 'assistant', content: 'Hi' }, { role: 'user', content: 'Again' }]
+    const billed: number[] = []
+    expect(await collect(gemini().stream(messages, { model: 'gemini-x', maxTokens: 200, onOutputTokens: (n) => billed.push(n) }))).toBe('Ciao!')
+    expect(billed).toEqual([42]) // once, the final count: answer + thinking
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/v1/models/gemini-x:streamGenerateContent?alt=sse' })
+    expect(seen[0].headers['x-goog-api-key']).toBe(KEY)
+    expect(seen[0].headers.authorization).toBeUndefined()
+    expect(seen[0].url).not.toContain(KEY)
+    expect(JSON.parse(seen[0].body)).toEqual({
+      contents: [
+        { role: 'user', parts: [{ text: 'Ciao' }] },
+        { role: 'model', parts: [{ text: 'Hi' }] },
+        { role: 'user', parts: [{ text: 'Again' }] }
+      ],
+      systemInstruction: { parts: [{ text: 'Be brief.' }] },
+      generationConfig: { maxOutputTokens: 200 }
+    })
+  })
+
+  it('json mode asks for application/json and says so in the system instruction', async () => {
+    handler = (_req, res) => events(res, [part('{}', 'STOP')])
+    await collect(gemini().stream(chat, { model: 'g', maxTokens: 10, json: true }))
+    const body = JSON.parse(seen[0].body)
+    expect(body.generationConfig).toEqual({ maxOutputTokens: 10, responseMimeType: 'application/json' })
+    expect(body.systemInstruction.parts[0].text).toContain('JSON')
+  })
+
+  it('reports an answer cut off at maxOutputTokens', async () => {
+    let cut = 0
+    handler = (_req, res) => events(res, [part('parz', 'MAX_TOKENS')])
+    expect(await collect(gemini().stream(chat, { model: 'g', maxTokens: 5, onTruncated: () => cut++ }))).toBe('parz')
+    expect(cut).toBe(1)
+  })
+
+  it('a blocked answer or prompt is an error, never a complete answer', async () => {
+    handler = (_req, res) => events(res, [part('Inizio', 'SAFETY')])
+    expect(await failure(collect(gemini().stream(chat, { model: 'g', maxTokens: 10 })))).toMatchObject({ code: 'request', detail: 'finish reason SAFETY' })
+    handler = (_req, res) => events(res, [{ promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } }])
+    expect(await failure(collect(gemini().stream(chat, { model: 'g', maxTokens: 10 })))).toMatchObject({
+      code: 'request',
+      detail: 'prompt blocked: PROHIBITED_CONTENT'
+    })
+  })
+
+  it('a stream that ends without a finish reason is an error', async () => {
+    handler = (_req, res) => events(res, [part('Il '), part('mondo')])
+    expect(await failure(collect(gemini().stream(chat, { model: 'g', maxTokens: 10 })))).toMatchObject({ code: 'network' })
+  })
+
+  it('an error object in the stream is reported', async () => {
+    handler = (_req, res) => events(res, [{ error: { code: 500, message: 'Internal', status: 'INTERNAL' } }])
+    expect(await failure(collect(gemini().stream(chat, { model: 'g', maxTokens: 10 })))).toMatchObject({ code: 'server', detail: 'Internal' })
+  })
+
+  it('a key rejected with 400 "API key not valid" is an auth error, masked, and not retried', async () => {
+    handler = status(400, { error: { code: 400, message: `API key not valid: ${ESC_KEY}. Please pass a valid API key.`, status: 'INVALID_ARGUMENT' } })
+    const e = await failure(collect(gemini(ESC_KEY).stream(chat, { model: 'g', maxTokens: 10 })))
+    expect(e.code).toBe('auth')
+    expect(e.detail).toContain('HTTP 400: API key not valid: ***')
+    expect(leaksKey(e.message, ESC_KEY)).toBe(false)
+    expect(seen).toHaveLength(1)
+  })
+
+  it('other 400s are request errors and are not retried', async () => {
+    handler = status(400, { error: { code: 400, message: 'Invalid JSON payload', status: 'INVALID_ARGUMENT' } })
+    expect(await failure(collect(gemini().stream(chat, { model: 'g', maxTokens: 10 })))).toMatchObject({ code: 'request' })
+    expect(seen).toHaveLength(1)
+  })
+
+  it('retries a rate limit or an overload with a backoff, then answers', async () => {
+    let calls = 0
+    handler = (req, res) => (++calls <= 2 ? status(calls === 1 ? 429 : 503, { error: { message: 'busy' } })(req, res) : events(res, [part('ok', 'STOP')]))
+    expect(await collect(gemini().stream(chat, { model: 'g', maxTokens: 10 }))).toBe('ok')
+    expect(seen).toHaveLength(3)
+  })
+
+  it('gives up after two retries with the last error', async () => {
+    handler = status(429, { error: { code: 429, message: 'Resource exhausted', status: 'RESOURCE_EXHAUSTED' } })
+    expect(await failure(collect(gemini().stream(chat, { model: 'g', maxTokens: 10 })))).toMatchObject({ code: 'rateLimit' })
+    expect(seen).toHaveLength(3)
+  })
+
+  it('a stop during the backoff ends the request at once', async () => {
+    handler = status(503, { error: { message: 'busy' } })
+    const controller = new AbortController()
+    const run = collect(gemini().stream(chat, { model: 'g', maxTokens: 10, signal: controller.signal }))
+    setTimeout(() => controller.abort(), 200)
+    const started = Date.now()
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' })
+    expect(Date.now() - started).toBeLessThan(900)
+    expect(seen).toHaveLength(1)
+  })
+
+  it('lists the models that can generate text, across pages, with their input limit', async () => {
+    handler = (req, res) => {
+      res.setHeader('connection', 'close') // no pooled socket left for afterEach to reset under the next test
+      const second = req.url?.includes('pageToken=p%2F2')
+      const first = {
+        models: [
+          { name: 'models/gemini-a', inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/text-embedding', inputTokenLimit: 2048, supportedGenerationMethods: ['embedContent'] },
+          { name: 'models/no-methods' }
+        ],
+        nextPageToken: 'p/2'
+      }
+      res.end(JSON.stringify(second ? { models: [{ name: 'models/gemini-b', supportedGenerationMethods: ['generateContent', 'countTokens'] }] } : first))
+    }
+    expect(await gemini().models()).toEqual([
+      { name: 'gemini-a', context: 1048576 },
+      { name: 'gemini-b', context: undefined }
+    ])
+    expect(seen.map((s) => s.url)).toEqual(['/v1/models?pageSize=1000', '/v1/models?pageSize=1000&pageToken=p%2F2'])
+    expect(seen[0].headers['x-goog-api-key']).toBe(KEY)
+  })
+
+  it('a listing without a models array is a bad response', async () => {
+    handler = (_req, res) => res.end(JSON.stringify({ models: 'nope' }))
+    expect(await failure(gemini().models())).toMatchObject({ code: 'badResponse' })
+  })
+})

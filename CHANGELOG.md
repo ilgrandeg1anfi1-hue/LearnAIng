@@ -5,6 +5,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 ## [Non rilasciato]
 
 ### Aggiunto
+- **Google Gemini come provider nativo** (ADR 022): preset "Google Gemini" in Impostazioni → Aggiungi provider, con il protocollo di Gemini (non quello compatibile OpenAI). Chiave cifrata come le altre e inviata solo nell'header `x-goog-api-key`; elenco dei soli modelli che generano testo, con il loro limite di input; risposte in streaming e interrompibili; risposte bloccate da Google (sicurezza, recitazione) segnalate come errore e non come risposte complete; chiave non valida segnalata come tale; limiti di frequenza e sovraccarichi riprovati due volte prima del ripiego. Funziona con chat, Ricerca, Ricerca profonda, Conoscenza Ultra (anche la ripresa), percorsi e lezioni. Conoscenza Ultra conta l'output fatturato da Gemini (ragionamento compreso) al posto della stima. I prezzi restano da inserire a mano.
+- Migrazione 15: la tabella `providers` accetta il tipo `gemini` (ricostruita mantenendo chiavi, modelli e modelli fissati nelle chat).
 - **SearXNG integrato** (ADR 021): LearnAIng include SearXNG con il suo Python e lo avvia da solo su questo PC (solo `127.0.0.1`, porta casuale), quindi Ricerca, Ricerca profonda e Conoscenza Ultra funzionano subito, senza Docker, WSL, Python o chiavi. Il motore parte all'apertura dell'app, viene riavviato se si blocca o va in crash e si chiude con l'app. È il motore predefinito in Impostazioni → Ricerca web; un tuo SearXNG resta selezionabile.
 
 ### Corretto
@@ -19,6 +21,13 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 - Creazione di un percorso: se nel frattempo apri un'altra vista, a fine generazione non vieni riportato al percorso.
 - Automatica: l'avviso di ricerca non riuscita indica anche il motore non disponibile, non solo "nessuna pagina utilizzabile".
 - Versione portable in una cartella di sola lettura: l'errore "Impossibile aprire il database" ora compare anche quando un'altra copia di LearnAIng è già aperta (prima l'app si chiudeva senza dire nulla).
+
+### Sicurezza (audit del 2026-11-29)
+- Un DOCX che dichiara dimensioni piccole ma si espande oltre 100 MB viene rifiutato prima della lettura (prima poteva esaurire la RAM e chiudere l'app).
+- Un file `.learnaing` con un checkpoint di Conoscenza Ultra o evidenze malformati (es. elementi `null`) non fa più diventare bianca la pagina della chat: il checkpoint viene rifiutato all'import, le evidenze ignorate.
+- Conoscenza Ultra conta il testo cinese, giapponese e coreano come circa un token per carattere: prima i limiti di token e costo potevano essere superati fino a 3 volte con domande o pagine CJK.
+- Una mini-app non può più trasformare il proprio riquadro nella mini-app di un'altra lezione.
+- Difesa in profondità: stili vietati nel Markdown anche senza CSP, dispositivi HID/USB/seriali negati, finestra aperta solo dopo il blocco di WebRTC, file temporanei di SQLite in memoria invece che in `%TEMP%`.
 
 ### Sicurezza (audit finale, `docs/FINAL_SECURITY_AUDIT.md`)
 - Una pagina web con corpo compresso (gzip, br, deflate) che si interrompe a metà non blocca più la ricerca per sempre: timeout e "Interrompi" la chiudono (prima la chat restava "occupata" fino al riavvio).

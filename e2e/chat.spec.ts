@@ -122,13 +122,16 @@ test("the model cannot forge the app's own data attributes", async () => {
   const { app, win } = await launch(test.info().outputPath('data'))
   await addMockProvider(win, mock.url)
   // The mock echoes the message: the reply carries a fake citation button aimed at another message's evidence.
-  await win.getByRole('textbox', { name: it['composer.label'] }).fill('<p data-message="1" data-cite="1" data-source="Falso" title="t">finto</p>')
+  // Styles too: a page that covers the app's controls (UI redress) if the CSP ever allowed inline styles (audit B-7).
+  await win
+    .getByRole('textbox', { name: it['composer.label'] })
+    .fill('<p data-message="1" data-cite="1" data-source="Falso" title="t" style="position:fixed">finto</p><style>body{display:none}</style>')
   await win.getByRole('button', { name: it['composer.send'] }).click()
   await expect(win.locator('[aria-busy="true"]')).toHaveCount(0)
   const forged = win.locator('.prose').last().getByText('finto')
   await expect(forged).toHaveAttribute('title', 't') // sanitized, not dropped: only the app's attributes go
-  for (const name of ['data-message', 'data-cite', 'data-source']) await expect(forged).not.toHaveAttribute(name, /.*/)
-  await expect(win.locator('.prose [data-message], .prose [data-cite], .prose [data-source]')).toHaveCount(0)
+  for (const name of ['data-message', 'data-cite', 'data-source', 'style']) await expect(forged).not.toHaveAttribute(name, /.*/)
+  await expect(win.locator('.prose [data-message], .prose [data-cite], .prose [data-source], .prose style, .prose [style]')).toHaveCount(0)
   await app.close()
 })
 

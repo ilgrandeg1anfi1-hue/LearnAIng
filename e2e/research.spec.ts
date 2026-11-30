@@ -306,6 +306,6 @@ test('upgrade from 1.0.0 with SearXNG at the old pre-filled 127.0.0.1:8888: kept
   await app.close()
   db = new DatabaseSync(join(dir, 'learnaing.db'), { readOnly: true })
   expect(db.prepare('SELECT kind, base_url FROM search_engine').all()).toEqual([{ kind: 'searxng', base_url: old }])
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 14 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 15 }) // the latest migration (store.ts)
   db.close()
 })

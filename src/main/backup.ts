@@ -70,6 +70,7 @@ export function exportData(db: DatabaseSync, file: string, workDir: string): voi
     const out = new DatabaseSync(tmp)
     try {
       out.exec('PRAGMA secure_delete = ON')
+      out.exec('PRAGMA temp_store = MEMORY') // the VACUUM below: its copy in memory, not in %TEMP%
       out.exec('DELETE FROM provider_keys; DELETE FROM search_key;')
       out.exec(`PRAGMA application_id = ${APPLICATION_ID}`)
       out.exec('VACUUM') // rewrites the file: not even the zeroed pages of the keys are left

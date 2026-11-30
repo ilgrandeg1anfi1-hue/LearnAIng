@@ -150,12 +150,29 @@ export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
   return { claims, conflicts }
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
+const isStr = (v: unknown): v is string => typeof v === 'string'
+const isQuotes = (v: unknown) =>
+  Array.isArray(v) &&
+  v.every((q) => isObj(q) && Number.isInteger(q.n) && typeof q.found === 'boolean' && [q.quote, q.before, q.match, q.after].every(isStr))
+
+/**
+ * Every field the evidence panel renders, element by element: an imported file (backup.ts) or a damaged row with
+ * `claims: [null]` would otherwise crash the renderer each time its chat opens.
+ */
+export const isEvidence = (v: unknown): v is Evidence =>
+  isObj(v) &&
+  Array.isArray(v.claims) &&
+  v.claims.every((c) => isObj(c) && isStr(c.text) && claimKinds.includes(c.kind as ClaimKind) && typeof c.verified === 'boolean' && isQuotes(c.quotes)) &&
+  Array.isArray(v.conflicts) &&
+  v.conflicts.every((c) => isObj(c) && isStr(c.note) && typeof c.verified === 'boolean' && isQuotes(c.quotes))
+
 /** Evidence saved with a message, read back from the DB; anything malformed reads as none. */
 export function parseEvidence(json: string | null): Evidence | null {
   if (!json) return null
   try {
-    const v = JSON.parse(json) as Evidence
-    return Array.isArray(v.claims) && Array.isArray(v.conflicts) ? v : null
+    const v: unknown = JSON.parse(json)
+    return isEvidence(v) ? v : null
   } catch {
     return null
   }

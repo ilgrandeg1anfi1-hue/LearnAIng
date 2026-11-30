@@ -8,7 +8,7 @@ import { toTask, type Task } from './task'
 import { toLesson } from './learn'
 import type { Lesson } from '../shared/lesson'
 import { RESULTS_MAX, type AppProgress } from '../shared/miniapp'
-import { parseEvidence, type Evidence } from './verify'
+import { isEvidence, parseEvidence, type Evidence } from './verify'
 import type { Unit, UnitStatus } from '../shared/study'
 import { isLocalUrl, type ModelMeta, type ProviderInput } from './security'
 import { isUltraLimits, type UltraLimits, type UltraStatus, type UltraView, type Used } from '../shared/ultra'
@@ -250,7 +250,18 @@ export const migrations = [
    );`,
   // 14: nothing. Pre-release builds deleted the old pre-filled SearXNG address (127.0.0.1:8888) here; it may be the
   // user's own server, so it now stays, and the app explains it instead (isOldSearxngDefault, ADR 021).
-  `SELECT 1;`
+  `SELECT 1;`,
+  // 15: the Gemini protocol (ADR 022). A CHECK cannot be altered: the table is rebuilt (SQLite's procedure, foreign keys
+  // off while it runs, see migrate) with the same ids, so provider_keys, models and chats keep pointing at their rows.
+  `CREATE TABLE providers_new (
+     id INTEGER PRIMARY KEY,
+     name TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('openai-compatible', 'anthropic', 'gemini')),
+     base_url TEXT NOT NULL
+   );
+   INSERT INTO providers_new (id, name, kind, base_url) SELECT id, name, kind, base_url FROM providers;
+   DROP TABLE providers;
+   ALTER TABLE providers_new RENAME TO providers;`
 ]
 
 /** Version of the migration above: openDb VACUUMs an existing database once when it upgrades to it. */
@@ -279,22 +290,33 @@ export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-/** Applies pending migrations, each in its own transaction together with the version bump. */
+/**
+ * Applies pending migrations, each in its own transaction together with the version bump. Foreign keys are off while
+ * they run (a table others reference can be rebuilt without its DROP cascading to them) and checked before each commit.
+ */
 export function migrate(db: DatabaseSync, steps: string[] = migrations): void {
   // Used by the chunks triggers on every insert, so every connection that migrates (the app's, the tests') registers it.
   db.function('index_text', { deterministic: true }, (text) => indexText(String(text)))
-  // The version is read inside the write lock: a second instance starting at the same time skips what the first applied.
-  let pending = true
-  while (pending) {
-    pending = transaction(db, () => {
-      const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
-      // An older app must not touch a database written by a newer one.
-      if (version > steps.length) throw new Error(`Database version ${version} is newer than this app (${steps.length})`)
-      if (version === steps.length) return false
-      db.exec(steps[version])
-      db.exec(`PRAGMA user_version = ${version + 1}`)
-      return true
-    })
+  // The pragma is a no-op inside a transaction: set out here, and put back as it was.
+  const keys = Number(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys)
+  db.exec('PRAGMA foreign_keys = OFF')
+  try {
+    // The version is read inside the write lock: a second instance starting at the same time skips what the first applied.
+    let pending = true
+    while (pending) {
+      pending = transaction(db, () => {
+        const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
+        // An older app must not touch a database written by a newer one.
+        if (version > steps.length) throw new Error(`Database version ${version} is newer than this app (${steps.length})`)
+        if (version === steps.length) return false
+        db.exec(steps[version])
+        if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error(`Migration ${version + 1} broke a foreign key`)
+        db.exec(`PRAGMA user_version = ${version + 1}`)
+        return true
+      })
+    }
+  } finally {
+    db.exec(`PRAGMA foreign_keys = ${keys ? 'ON' : 'OFF'}`)
   }
 }
 
@@ -306,6 +328,8 @@ export function openDb(file: string): DatabaseSync {
     db.exec('PRAGMA foreign_keys = ON')
     // Per connection, so set on every open: deleted content is overwritten with zeros instead of left in free space.
     db.exec('PRAGMA secure_delete = ON')
+    // VACUUM's copy, sorts and temporary indexes stay in memory: on disk they would be plaintext copies in %TEMP%.
+    db.exec('PRAGMA temp_store = MEMORY')
     const before = Number(db.prepare('PRAGMA user_version').get()?.user_version)
     migrate(db)
     // Secure deletion only reaches pages written from now on: VACUUM rewrites the file without the old free pages.
@@ -802,14 +826,23 @@ export const isUsed = (v: unknown): v is Used =>
   v !== null &&
   (['tokens', 'micros', 'ms', 'calls'] as const).every((k) => Number.isFinite((v as Record<string, unknown>)[k]) && ((v as Record<string, number>)[k]) >= 0)
 // The checkpoint is our own JSON: checked for the arrays the engine walks, so a damaged one is dropped, never half-used.
-// A negative iteration count would allow more iterations than the limit.
+// A negative iteration count would allow more iterations than the limit. Elements are checked too: an imported
+// `gaps: [{}]` or `sources: [null]` reaches React (Ultra.tsx) and crashed the chat's page each time it opened.
+const isSource = (s: unknown) =>
+  typeof s === 'object' && s !== null && Number.isInteger((s as Source).n) && (['url', 'title', 'text'] as const).every((k) => typeof (s as Source)[k] === 'string')
+const optional = (v: unknown, check: (v: unknown) => boolean) => v === undefined || v === null || check(v)
 export const isState = (v: unknown): v is UltraState =>
   typeof v === 'object' &&
   v !== null &&
   Number.isInteger((v as UltraState).iteration) &&
   (v as UltraState).iteration >= 0 &&
-  (['queries', 'gaps', 'sources', 'pages', 'visited'] as const).every((k) => Array.isArray((v as UltraState)[k])) &&
-  (v as UltraState).sources.length === (v as UltraState).pages.length
+  (['queries', 'gaps', 'pages', 'visited'] as const).every((k) => Array.isArray((v as UltraState)[k]) && (v as UltraState)[k].every((s) => typeof s === 'string')) &&
+  Array.isArray((v as UltraState).sources) &&
+  (v as UltraState).sources.every(isSource) &&
+  (v as UltraState).sources.length === (v as UltraState).pages.length &&
+  optional((v as UltraState).report, (s) => typeof s === 'string') &&
+  optional((v as UltraState).analysis, (s) => typeof s === 'string') &&
+  optional((v as UltraState).evidence, isEvidence)
 
 function toRun(r: UltraRow): UltraRun {
   const limits = json(r.limits)

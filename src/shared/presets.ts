@@ -5,6 +5,7 @@ import type { SearchKind } from '../main/search'
 export const presets: { name: string; kind: Kind; base_url: string; local?: true }[] = [
   { name: 'OpenAI', kind: 'openai-compatible', base_url: 'https://api.openai.com/v1' },
   { name: 'Anthropic', kind: 'anthropic', base_url: 'https://api.anthropic.com/v1' },
+  { name: 'Google Gemini', kind: 'gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta' },
   { name: 'OpenRouter', kind: 'openai-compatible', base_url: 'https://openrouter.ai/api/v1' },
   // 127.0.0.1, not localhost: these servers listen on IPv4 only.
   { name: 'Ollama', kind: 'openai-compatible', base_url: 'http://127.0.0.1:11434/v1', local: true },

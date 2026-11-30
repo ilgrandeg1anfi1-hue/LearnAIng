@@ -22,11 +22,12 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
  */
 export function renderMarkdown(text: string, cited: { n: number; source: string }[] = [], label = '{n}', inline = false): string {
   const parsed = inline ? marked.parseInline(stripThinking(text), { async: false }) : marked.parse(stripThinking(text), { async: false })
-  // No forms or ids/names/classes from the content: they could mimic the app's own controls (UI redress).
+  // No forms, styles or ids/names/classes from the content: they could mimic or cover the app's own controls (UI redress).
+  // Styles are blocked by the CSP too (style-src 'self'), but not in the dev server: not left to the CSP alone.
   const html = DOMPurify.sanitize(parsed, {
-    FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'button'],
+    FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'button', 'style'],
     // The app's own data attributes too: a fake data-message could point a citation at another message's evidence.
-    FORBID_ATTR: ['id', 'name', 'class', 'data-message', 'data-cite', 'data-source'],
+    FORBID_ATTR: ['id', 'name', 'class', 'style', 'data-message', 'data-cite', 'data-source'],
   })
   if (!cited.length) return html
   const root = document.createElement('template')
@@ -60,5 +61,5 @@ export function renderMarkdown(text: string, cited: { n: number; source: string 
   }
   // Sanitized again: what reaches the page always comes straight out of DOMPurify, whatever a re-parse might mutate.
   // The citation buttons (button.cite) are added after the first pass: this pass re-allows only button and class for them.
-  return DOMPurify.sanitize(root.innerHTML, { FORBID_TAGS: ['form', 'input', 'textarea', 'select'], FORBID_ATTR: ['id', 'name'] })
+  return DOMPurify.sanitize(root.innerHTML, { FORBID_TAGS: ['form', 'input', 'textarea', 'select', 'style'], FORBID_ATTR: ['id', 'name', 'style'] })
 }

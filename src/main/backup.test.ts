@@ -240,7 +240,8 @@ describe('importData', () => {
       const before = Object.keys(MERGED).map((t) => rows(target, t))
       expect(() => importData(target, file, dir, trusted)).toThrow(expect.objectContaining({ code }))
       expect(Object.keys(MERGED).map((t) => rows(target, t))).toEqual(before)
-      expect(target.prepare('PRAGMA database_list').all()).toHaveLength(1) // nothing left attached
+      // nothing left attached ("temp" is the connection's own schema, opened by SQLite for the ALTER TABLE of migration 15)
+      expect((target.prepare('PRAGMA database_list').all() as { name: string }[]).map((d) => d.name).filter((n) => n !== 'temp')).toEqual(['main'])
     }
     const tampered = (sql: string) => {
       const { file } = exported()
@@ -276,6 +277,11 @@ describe('importData', () => {
       refused(tampered(`UPDATE ultra_runs SET used = '{}'`), 'damaged')
       const state = { ...freshState('q'), iteration: -1000 }
       refused(tampered(`UPDATE ultra_runs SET state = '${JSON.stringify(state)}'`), 'damaged')
+    })
+    // Elements reach React as they are (Ultra.tsx, Evidence.tsx): a non-string gap or a null source crashed the chat's page.
+    it('a Conoscenza Ultra checkpoint with malformed elements', () => {
+      for (const bad of [{ gaps: [{}] }, { sources: [null], pages: [''] }, { queries: [1] }, { evidence: { claims: [null], conflicts: [] } }])
+        refused(tampered(`UPDATE ultra_runs SET state = '${JSON.stringify({ ...freshState('q'), ...bad })}'`), 'damaged')
     })
     it('broken links between tables', () => refused(tampered('PRAGMA foreign_keys = OFF; DELETE FROM chats WHERE id = 1'), 'damaged'))
   })

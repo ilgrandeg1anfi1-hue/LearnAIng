@@ -16,7 +16,7 @@ Scarica dalla pagina [Releases](https://github.com/ilgrandeg1anfi1-hue/LearnAIng
 Gli exe **non sono firmati**: Windows mostra "Autore sconosciuto" (*Ulteriori informazioni → Esegui comunque*) e Smart App Control può bloccarli. Controlla i file con `SHA256SUMS.txt`.
 
 ### Primi passi
-1. **Impostazioni → Cerca server locali** trova Ollama o LM Studio avviati su questo PC. In alternativa **Aggiungi provider**: OpenAI, Anthropic, OpenRouter o qualsiasi servizio compatibile con OpenAI, con la tua chiave API.
+1. **Impostazioni → Cerca server locali** trova Ollama o LM Studio avviati su questo PC. In alternativa **Aggiungi provider**: OpenAI, Anthropic, Google Gemini, OpenRouter o qualsiasi servizio compatibile con OpenAI, con la tua chiave API.
 2. Attiva i modelli da usare (l'app li prova subito) e, se vuoi, indica i prezzi per token: servono a Conoscenza Ultra per rispettare il budget.
 3. Le ricerche sul web funzionano subito: LearnAIng include SearXNG e lo avvia da solo sul tuo PC (niente da installare, nessuna chiave). In **Ricerca web** puoi scegliere invece un tuo SearXNG o Brave Search API (con chiave).
 
@@ -49,7 +49,7 @@ Download from the [Releases](https://github.com/ilgrandeg1anfi1-hue/LearnAIng/re
 The exes are **not code-signed**: Windows shows "Unknown publisher" (*More info → Run anyway*) and Smart App Control may block them. Verify the files with `SHA256SUMS.txt`.
 
 ### Getting started
-1. **Settings → Find local servers** finds Ollama or LM Studio running on this PC. Or **Add provider**: OpenAI, Anthropic, OpenRouter or any OpenAI-compatible service, with your API key.
+1. **Settings → Find local servers** finds Ollama or LM Studio running on this PC. Or **Add provider**: OpenAI, Anthropic, Google Gemini, OpenRouter or any OpenAI-compatible service, with your API key.
 2. Enable the models to use (the app tests them right away) and, if you like, enter their prices per token: Conoscenza Ultra uses them to stay within budget.
 3. Web research works out of the box: LearnAIng includes SearXNG and starts it by itself on your PC (nothing to install, no key). Under **Web search** you can pick your own SearXNG or Brave Search API (with a key) instead.
 

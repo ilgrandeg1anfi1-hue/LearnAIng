@@ -1,5 +1,5 @@
 // Synthetic documents for unit and E2E tests, built in memory: no real data, no binary files in the repo.
-import { crc32 } from 'node:zlib'
+import { crc32, deflateRawSync } from 'node:zlib'
 
 const pdfString = (s: string) => `(${s.replace(/[\\()]/g, '\\$&')})`
 
@@ -67,29 +67,32 @@ function assemble(contents: string[], fonts: string[]): Buffer {
   return Buffer.from(out, 'latin1')
 }
 
-/** Uncompressed ZIP archive (method 0), enough for DOCX. */
-export function zip(files: Record<string, string>): Buffer {
+/** ZIP archive, enough for DOCX: entries stored (method 0), or compressed like a real Word file with `deflate` (method 8). */
+export function zip(files: Record<string, string>, deflate = false): Buffer {
   const locals: Buffer[] = []
   const centrals: Buffer[] = []
   let offset = 0
   for (const [name, text] of Object.entries(files)) {
-    const data = Buffer.from(text)
+    const raw = Buffer.from(text)
+    const data = deflate ? deflateRawSync(raw) : raw
     const fileName = Buffer.from(name)
-    const crc = crc32(data)
+    const crc = crc32(raw)
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(deflate ? 8 : 0, 8)
     local.writeUInt32LE(crc, 14)
     local.writeUInt32LE(data.length, 18)
-    local.writeUInt32LE(data.length, 22)
+    local.writeUInt32LE(raw.length, 22)
     local.writeUInt16LE(fileName.length, 26)
     const central = Buffer.alloc(46)
     central.writeUInt32LE(0x02014b50, 0)
     central.writeUInt16LE(20, 4)
     central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(deflate ? 8 : 0, 10)
     central.writeUInt32LE(crc, 16)
     central.writeUInt32LE(data.length, 20)
-    central.writeUInt32LE(data.length, 24)
+    central.writeUInt32LE(raw.length, 24)
     central.writeUInt16LE(fileName.length, 28)
     central.writeUInt32LE(offset, 42)
     locals.push(local, fileName, data)
@@ -109,8 +112,9 @@ export function zip(files: Record<string, string>): Buffer {
 const xmlText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 /** Minimal DOCX with one paragraph per entry. */
-export function docx(paragraphs: string[]): Buffer {
-  return zip({
+export function docx(paragraphs: string[], deflate = false): Buffer {
+  return zip(
+    {
     '[Content_Types].xml':
       '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
@@ -123,5 +127,7 @@ export function docx(paragraphs: string[]): Buffer {
       '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
       paragraphs.map((p) => `<w:p><w:r><w:t xml:space="preserve">${xmlText(p)}</w:t></w:r></w:p>`).join('') +
       '</w:body></w:document>'
-  })
+    },
+    deflate
+  )
 }

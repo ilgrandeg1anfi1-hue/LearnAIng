@@ -1,14 +1,24 @@
-// Model providers over plain fetch + SSE, no SDKs. Two wire protocols cover every supported service
-// (OpenAI, OpenRouter, Ollama, LM Studio… speak "openai-compatible"). No electron import: Vitest runs it.
+// Model providers over plain fetch + SSE, no SDKs. Three wire protocols cover every supported service
+// (OpenAI, OpenRouter, Ollama, LM Studio… speak "openai-compatible"; Google Gemini has its own, ADR 022). No electron import: Vitest runs it.
 // The API key arrives decrypted from index.ts and leaves only as a request header; error texts are redacted.
 import { redactKey } from './security'
 
-export type Kind = 'openai-compatible' | 'anthropic'
-export const kinds: readonly Kind[] = ['openai-compatible', 'anthropic']
+export type Kind = 'openai-compatible' | 'anthropic' | 'gemini'
+export const kinds: readonly Kind[] = ['openai-compatible', 'anthropic', 'gemini']
 export type Connection = { kind: Kind; baseUrl: string; apiKey?: string }
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
-/** `onTruncated`: called when the model stopped at `maxTokens`, so the answer is incomplete. */
-export type StreamOptions = { model: string; json?: boolean; maxTokens: number; signal?: AbortSignal; onTruncated?: () => void }
+/**
+ * `onTruncated`: called when the model stopped at `maxTokens`, so the answer is incomplete.
+ * `onOutputTokens`: the output tokens the provider billed (thinking included), when it reports them (Gemini only).
+ */
+export type StreamOptions = {
+  model: string
+  json?: boolean
+  maxTokens: number
+  signal?: AbortSignal
+  onTruncated?: () => void
+  onOutputTokens?: (tokens: number) => void
+}
 /** What a model listing tells us; anything missing stays unknown in the registry. */
 export type Discovered = { name: string; context?: number; costIn?: number; costOut?: number; json?: boolean }
 
@@ -39,7 +49,7 @@ const ERROR_MAX_BYTES = 64 * 1024
 const STREAM_MAX_BYTES = 16 * 1024 * 1024
 
 export function connect(c: Connection): Provider {
-  return c.kind === 'anthropic' ? anthropic(c) : openaiCompatible(c)
+  return c.kind === 'anthropic' ? anthropic(c) : c.kind === 'gemini' ? gemini(c) : openaiCompatible(c)
 }
 
 function openaiCompatible(c: Connection): Provider {
@@ -118,6 +128,110 @@ function anthropic(c: Connection): Provider {
       }))
     }
   }
+}
+
+// Gemini API (generativelanguage.googleapis.com/v1beta): streamGenerateContent over SSE, the key in a header (never in the URL).
+// Every stream ends with a chunk carrying finishReason; MAX_TOKENS and CONTINUATION mean the answer is incomplete, any other
+// reason but STOP means the answer was blocked or broken (safety, recitation…) and must not pass as complete.
+const GEMINI_TRUNCATED = ['MAX_TOKENS', 'CONTINUATION']
+const GEMINI_PAGES = 10
+// Google asks clients to back off on 429 and 5xx: two retries of the opening request, before any output.
+const GEMINI_RETRY_MS = [1_000, 2_000]
+
+function gemini(c: Connection): Provider {
+  const headers: Record<string, string> = c.apiKey ? { 'x-goog-api-key': c.apiKey } : {}
+  return {
+    async *stream(messages, { model, json, maxTokens, signal, onTruncated, onOutputTokens }) {
+      const system = [...(json ? [JSON_INSTRUCTION] : []), ...messages.filter((m) => m.role === 'system').map((m) => m.content)]
+      const body = {
+        contents: messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+        ...(system.length && { systemInstruction: { parts: [{ text: system.join('\n\n') }] } }),
+        generationConfig: { maxOutputTokens: maxTokens, ...(json && { responseMimeType: 'application/json' }) }
+      }
+      const res = await geminiRequest(c, `/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, headers, body, signal)
+      type Chunk = {
+        error?: { message?: string }
+        promptFeedback?: { blockReason?: unknown }
+        candidates?: { content?: { parts?: { text?: unknown; thought?: unknown }[] }; finishReason?: unknown }[]
+        usageMetadata?: { candidatesTokenCount?: unknown; thoughtsTokenCount?: unknown }
+      }
+      let finished = false
+      let output: number | undefined
+      for await (const data of sse(c, res)) {
+        const chunk = parse(c, data) as Chunk
+        if (chunk.error) throw fail(c, 'server', chunk.error.message ?? data)
+        if (chunk.promptFeedback?.blockReason) throw fail(c, 'request', `prompt blocked: ${String(chunk.promptFeedback.blockReason)}`)
+        // Counts are cumulative: the last chunk's are the call's.
+        const usage = chunk.usageMetadata
+        if (usage) output = (positive(usage.candidatesTokenCount) ?? 0) + (positive(usage.thoughtsTokenCount) ?? 0)
+        const candidate = chunk.candidates?.[0]
+        // Thought parts (only sent when asked for) are the model's reasoning, not the answer.
+        for (const part of candidate?.content?.parts ?? []) if (part.thought !== true && typeof part.text === 'string' && part.text) yield part.text
+        const reason = candidate?.finishReason
+        if (typeof reason === 'string' && reason) {
+          if (GEMINI_TRUNCATED.includes(reason)) onTruncated?.()
+          else if (reason !== 'STOP') throw fail(c, 'request', `finish reason ${reason}`)
+          finished = true
+        }
+      }
+      // Without a finish reason the connection dropped: do not present the partial text as complete.
+      if (!finished) throw fail(c, 'network', 'stream ended before a finish reason')
+      if (output) onOutputTokens?.(output)
+    },
+    async models(signal = AbortSignal.timeout(MODELS_TIMEOUT)) {
+      type Listed = { name?: unknown; inputTokenLimit?: unknown; supportedGenerationMethods?: unknown }
+      const found: Discovered[] = []
+      let token = ''
+      for (let page = 0; page < GEMINI_PAGES && found.length < MAX_MODELS; page++) {
+        const query = `?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`
+        const text = await readText(c, await geminiRequest(c, `/models${query}`, headers, undefined, signal), LIST_MAX_BYTES)
+        const { models = [], nextPageToken } = parse(c, text) as { models?: unknown; nextPageToken?: unknown }
+        if (!Array.isArray(models)) throw fail(c, 'badResponse', text)
+        for (const m of models as Listed[]) {
+          const name = typeof m?.name === 'string' ? m.name.replace(/^models\//, '') : ''
+          // Embedding, TTS-only and other models without generateContent cannot chat.
+          const chats = Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent')
+          if (name && name.length <= 200 && chats) found.push({ name, context: positive(m.inputTokenLimit) })
+        }
+        if (typeof nextPageToken !== 'string' || !nextPageToken) break
+        token = nextPageToken
+      }
+      return found.slice(0, MAX_MODELS)
+    }
+  }
+}
+
+/**
+ * `request` with Gemini's quirks: a wrong key comes back as 400 INVALID_ARGUMENT "API key not valid", so it is reported as
+ * `auth`; rate limits and server errors are retried with a backoff before giving up (the caller may still fall back).
+ */
+async function geminiRequest(c: Connection, path: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await request(c, path, headers, body, signal)
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e
+      if (e.code === 'request' && /api key/i.test(e.detail)) throw new ProviderError('auth', e.detail)
+      if ((e.code !== 'rateLimit' && e.code !== 'server') || attempt >= GEMINI_RETRY_MS.length) throw e
+      await wait(GEMINI_RETRY_MS[attempt], signal)
+    }
+  }
+}
+
+/** Resolves after `ms`; rejects at once, like fetch, with the signal's reason when it fires. */
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason)
+    const abort = () => {
+      clearTimeout(timer)
+      reject(signal!.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
 }
 
 /** GET (no body) or JSON POST. Non-2xx and transport failures become ProviderError; aborts pass through. */

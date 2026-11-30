@@ -2,13 +2,14 @@
 // File contents are untrusted: every failure becomes a DocError the UI can explain, never a crash.
 import { createRequire } from 'node:module'
 import { dirname, extname } from 'node:path'
+import { inflateRawSync } from 'node:zlib'
 import { stems } from './stem'
 
 export const DOC_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'html', 'htm'] as const
 export const MAX_FILE_BYTES = 20 * 1024 * 1024
 /** About 500 pages of dense text: more would only bury the right passage among thousands of chunks. */
 export const MAX_TEXT_CHARS = 2_000_000
-/** Declared size of everything inside a DOCX: guards against zip bombs before mammoth inflates them. */
+/** Inflated size of everything inside a DOCX: guards against zip bombs before mammoth inflates them. */
 const MAX_DOCX_UNZIPPED = 100 * 1024 * 1024
 export const CHUNK_CHARS = 1_000
 
@@ -201,28 +202,49 @@ async function parsePdf(data: Uint8Array): Promise<Parsed> {
 }
 
 /**
- * Sum of the uncompressed sizes the ZIP central directory declares.
- * shortcut: trusts the declared sizes for this early check; a ZIP lying about them is only stopped by the parse worker's timeout and heap cap (Buffers sit outside the heap, so the cap does not bound them). Check real inflated sizes if that hurts.
+ * Size of everything inside a ZIP once inflated, Infinity as soon as it passes `max`. The declared sizes are summed
+ * first (cheap), then every entry is really inflated with a cap: a ZIP can declare tiny sizes and inflate to gigabytes,
+ * and JSZip (inside mammoth) inflates whole entries into Buffers, outside the parse worker's heap cap. Entries are
+ * found like JSZip finds them: through the central directory.
  */
-export function zipDeclaredSize(data: Uint8Array): number {
+export function zipUnzippedSize(data: Uint8Array, max: number): number {
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
   const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
   if (end < 0 || end + 22 > buf.length) throw new DocError('corrupt')
-  const entries = buf.readUInt16LE(end + 10)
-  let at = buf.readUInt32LE(end + 16)
-  let total = 0
-  for (let i = 0; i < entries; i++) {
+  const count = buf.readUInt16LE(end + 10)
+  const entries: { method: number; compressed: number; local: number }[] = []
+  let declared = 0
+  for (let i = 0, at = buf.readUInt32LE(end + 16); i < count; i++) {
     if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50) throw new DocError('corrupt')
     const size = buf.readUInt32LE(at + 24)
     if (size === 0xffffffff) return Infinity // ZIP64: real size elsewhere, and far beyond any DOCX we accept
-    total += size
+    declared += size
+    entries.push({ method: buf.readUInt16LE(at + 10), compressed: buf.readUInt32LE(at + 20), local: buf.readUInt32LE(at + 42) })
     at += 46 + buf.readUInt16LE(at + 28) + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32)
+  }
+  if (declared > max) return Infinity
+  let total = 0
+  for (const { method, compressed, local } of entries) {
+    if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) throw new DocError('corrupt')
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28)
+    if (start + compressed > buf.length) throw new DocError('corrupt')
+    if (method === 0) total += compressed
+    else if (method === 8) {
+      try {
+        // One byte over what is left: reaching it means the limit is passed, without inflating any further.
+        total += inflateRawSync(buf.subarray(start, start + compressed), { maxOutputLength: max - total + 1 }).length
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') return Infinity
+        throw new DocError('corrupt')
+      }
+    } else throw new DocError('corrupt') // only stored and deflated entries exist in Word files (and in JSZip)
+    if (total > max) return Infinity
   }
   return total
 }
 
 async function parseDocx(data: Uint8Array): Promise<string> {
-  if (zipDeclaredSize(data) > MAX_DOCX_UNZIPPED) throw new DocError('tooBig')
+  if (zipUnzippedSize(data, MAX_DOCX_UNZIPPED) > MAX_DOCX_UNZIPPED) throw new DocError('tooBig')
   const mammoth = (await import('mammoth')).default
   try {
     return (await mammoth.extractRawText({ buffer: Buffer.from(data) })).value

@@ -158,6 +158,20 @@ describe('parseEvidence', () => {
     expect(parseEvidence('{"claims": 1}')).toBeNull()
     expect(parseEvidence('null')).toBeNull()
   })
+
+  it('validates every element the panel renders (hostile import: a null claim crashed the renderer)', () => {
+    const quote = { n: 1, quote: 'q', found: true, before: '', match: 'q', after: '' }
+    const ok = { claims: [{ text: 't', kind: 'fact', verified: true, quotes: [quote] }], conflicts: [{ note: 'n', verified: false, quotes: [quote, quote] }] }
+    expect(parseEvidence(JSON.stringify(ok))).toEqual(ok)
+    for (const bad of [
+      { claims: [null], conflicts: [] },
+      { claims: [{ ...ok.claims[0], text: { x: 1 } }], conflicts: [] },
+      { claims: [{ ...ok.claims[0], kind: 'other' }], conflicts: [] },
+      { claims: [{ ...ok.claims[0], quotes: [{ ...quote, match: 5 }] }], conflicts: [] },
+      { claims: [], conflicts: [{ note: 'n', verified: true, quotes: null }] }
+    ])
+      expect(parseEvidence(JSON.stringify(bad))).toBeNull()
+  })
 })
 
 describe('toEvidence: citations that cannot be checked (QA 2026-11-23)', () => {

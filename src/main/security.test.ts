@@ -117,8 +117,9 @@ describe('provider validators', () => {
   it('isProviderInput accepts exactly name, kind, base_url', () => {
     expect(isProviderInput(input)).toBe(true)
     expect(isProviderInput({ ...input, kind: 'anthropic' })).toBe(true)
+    expect(isProviderInput({ ...input, kind: 'gemini' })).toBe(true)
     for (const v of [
-      { ...input, kind: 'gemini' },
+      { ...input, kind: 'cohere' },
       { ...input, name: ' ' },
       { ...input, base_url: 'javascript:alert(1)' },
       { ...input, extra: 1 },

@@ -36,10 +36,20 @@ export const ULTRA_BOUNDS: Record<keyof UltraLimits, { min: number; max: number 
 }
 export const ULTRA_DEFAULTS: UltraLimits = { iterations: 3, sources: 24, tokens: 300_000, cost: 0.5, minutes: 15 }
 
-// shortcut: tokens counted as characters / 3 (no tokenizer; most text is 3.5–4 characters a token, CJK is ~1). Use the
-// usage the providers report if counts must be exact.
+// shortcut: tokens counted as characters / 3 (no tokenizer; most text is 3.5–4 characters a token), CJK characters as
+// one token each (they are about 1: divided by 3, CJK pages let a run spend up to 3× its limits). Use the usage the
+// providers report if counts must be exact.
 export const CHARS_PER_TOKEN = 3
 export const tokensOf = (chars: number) => Math.ceil(chars / CHARS_PER_TOKEN)
+// Hangul Jamo, kana, Hangul compatibility, CJK ideographs (extension A, unified, compatibility, extensions B–G), syllables, half-width kana.
+const DENSE = /[ᄀ-ᇿ぀-ヿ㄰-㆏㐀-䶿一-鿿가-힯豈-﫿ｦ-ﾟ\u{20000}-\u{3134f}]/gu
+/** Characters of `text` that are about one token each (CJK). */
+export const denseChars = (text: string) => text.match(DENSE)?.length ?? 0
+/** Estimated tokens of a text: CJK characters one each, everything else CHARS_PER_TOKEN characters a token. */
+export const tokensIn = (text: string) => {
+  const dense = denseChars(text)
+  return dense + tokensOf(text.length - dense)
+}
 /** Output cap of each kind of call, and the least output worth starting a call for. */
 export const OUT = { gaps: 1_000, extract: 1_000, report: 6_000, verify: 4_000, min: 256 } as const
 /** Characters of a page sent to the extract step. */

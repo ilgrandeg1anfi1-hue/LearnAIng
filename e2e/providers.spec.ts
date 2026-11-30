@@ -185,7 +185,8 @@ test('models are checked before use: a broken one is flagged and skipped, Automa
   const notes = win.locator('.reply-notes').last()
   await expect(notes).toContainText(it['reply.model'].replace('{model}', 'mock-model'))
   await expect(notes.locator('.warning')).toHaveText(it['reply.fallback'].replace('{from}', 'mock-big').replace('{model}', 'mock-model'))
-  expect(mock.requests.filter((r) => r.model === 'mock-broken')).toHaveLength(1) // its check only
+  // Its check only (Gemini retries a 500 twice before giving up, ADR 022).
+  expect(mock.requests.filter((r) => r.model === 'mock-broken')).toHaveLength(test.info().project.name === 'gemini' ? 3 : 1)
   await expect(auto).toHaveText(it['chat.auto'].replace('{model}', 'mock-model')) // mock-big is now flagged
 
   // "Check" again clears the flag.

@@ -31,6 +31,39 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
 
+## Audit di sicurezza autonomo (2026-11-29, branch `fase8`, non committato)
+Ripresi i rilievi ancora aperti di `docs/FINAL_SECURITY_AUDIT.md` (MEDIA-1/2/3 e B-1 erano già corretti) e rivisto il codice scritto dopo quell'audit (SearXNG integrato, adapter Gemini, migrazione 15): nessun problema nuovo nel codice di confine. Le modifiche di questa sessione sono separate da quelle Gemini già presenti nell'albero (diff iniziale salvato fuori dal repo).
+
+**Corretti** (ognuno con un test che fallisce senza la correzione, verificato per mutazione dove indicato):
+- MEDIA-4 zip bomb DOCX: `zipUnzippedSize` (`docs.ts`) decomprime davvero ogni voce con un tetto (`inflateRawSync` + `maxOutputLength`) prima di mammoth.
+- B-2: `isEvidence` (`verify.ts`) e `isState` (`store.ts`) controllano ogni elemento; un import ostile non manda più in crash il renderer.
+- B-16: `tokensIn` (`shared/ultra.ts`): CJK un token per carattere. Mutazione: senza, il contatore vedeva 15 332 token contro 35 132 fatturati.
+- B-11: `will-frame-navigate` (`index.ts`): una mini-app non trasforma il proprio frame in un'altra (E2E `lessons.spec.ts`, pulsante "Cambia" della sonda; mutazione verificata).
+- B-7 (`style` vietato da DOMPurify, E2E `chat.spec.ts`), B-9 (finestra dopo `setProxy`), B-10 (`setDevicePermissionHandler`), `temp_store = MEMORY` (`store.ts`, `backup.ts`).
+
+**Verifica**: `npm run lint` verde; `npm test` 601 passati (erano 596); `npm run test:e2e` 58 passati, 5 saltati, 0 falliti.
+
+**Restano aperti** (bassi, non toccati): B-3/B-4 (significato di "Verificata"), B-6 (regex quadratiche sul Markdown), B-8, B-12/B-13 (delimitazione dei prompt), B-14, B-15 (tetto di dimensione all'import), B-17 (attestazione in CI), B-18 (modo del hook: cambierebbe l'indice git), B-19, B-20 (minimatch, solo build), B-21, B-22. SearXNG riceve tutto l'ambiente del processo (`...process.env`): stesso utente, nessun guadagno reale nel restringerlo, solo annotato.
+
+## Provider Google Gemini (2026-11-26, ADR 022, branch `fase8`, non committato)
+Gemini integrato come terzo protocollo nativo (`gemini` in `src/main/providers.ts`), non tramite l'endpoint compatibile OpenAI. Riferimento: documentazione ufficiale letta il 2026-11-26 (generateContent/streamGenerateContent, models.list, errori, thinking, prezzi).
+
+**Fatto**:
+- Adapter: `streamGenerateContent?alt=sse`, chiave solo nell'header `x-goog-api-key`, `systemInstruction`, ruolo `model`, `maxOutputTokens`, JSON con `responseMimeType`; parti `thought` nascoste; `MAX_TOKENS`/`CONTINUATION` = troncata, altri motivi di fine e `promptFeedback.blockReason` = errore `request`; stream senza motivo di fine = `network`; 400 "API key not valid" = `auth`; 429/5xx riprovati 2 volte (1 s, 2 s), interrompibili.
+- Modelli: `models.list` paginato (max 10 pagine), solo `generateContent`, contesto = `inputTokenLimit`; prezzi sconosciuti (l'API non li dà, non scritti nel codice).
+- Token: `usageMetadata` (output + ragionamento) → `onOutputTokens` → Conoscenza Ultra lo usa al posto della stima dell'output (entro `maxTokens`, nessun doppio conteggio).
+- Migrazione 15: `providers` ricostruita per il nuovo `CHECK`; `migrate()` spegne le chiavi esterne durante le migrazioni e controlla `foreign_key_check` prima di ogni commit.
+- UI: preset "Google Gemini" (endpoint ufficiale) nel modulo esistente; chiave, verifica dei modelli, stato ed errori come gli altri provider.
+- Test: 16 unit nuovi (adapter, migrazione, FK, Ultra); E2E: ponte Gemini nel mock + progetto Playwright `gemini` che ripete chat, documenti, Automatica, Ricerca, Ricerca profonda, Ultra (crash e ripresa), percorsi, lezioni, provider e chiavi sul protocollo Gemini, più `e2e/gemini.spec.ts` (header della chiave, filtro dei modelli, stop, chiave errata).
+
+**Verifica**: `npm run lint` verde; `npm test` **594 passati** (erano 578); `npm run test:e2e` **58 passati, 4 saltati** (locali/exe), 0 falliti (34 OpenAI-compatibili + 24 Gemini). Non provato con una chiave Gemini reale.
+
+**Verifica finale prima del commit (2026-11-26, sera)**:
+- Migrazione 15 su **copie** dei due database reali (`%APPDATA%\LearnAIng`: v14, 2 provider, 1 chiave, 319 modelli, 117 attivi, una chat con modello fissato; `dist\LearnAIng-data`: v6, vuoto): contenuto identico tabella per tabella (BLOB delle chiavi compresi), `integrity_check` ok, nessuna violazione di chiave esterna, schema uguale a un database nuovo, `gemini` accettato e altri tipi rifiutati, export → import riuscito. Errore a metà della migrazione: tutto annullato (v14, schema e righe invariati), l'avvio successivo la completa. Processo ucciso a metà ricostruzione (journal attivo su disco): al riavvio v14 intatta, poi migrata a v15 senza perdite. App vera (sorgente e `app.asar` del bundle) avviata su una copia: v15, chiave di FREELLMAPI ancora decifrabile con `safeStorage`. Originali mai aperti (hash SHA-256 invariati), copie cancellate. Due test di regressione permanenti con dati sintetici in `store.test.ts` (errore a metà, processo ucciso).
+- `npm run dist:local` → `learnaing-1.0.0-portable.exe` (199,0 MB); `app.asar` contiene adapter Gemini, preset e migrazione 15. L'exe stesso non si avvia qui (Smart App Control blocca gli exe non firmati); `portable.spec` richiede che `%APPDATA%\LearnAIng` non esista (precondizione della CI).
+- Regressione: `npm run lint` verde; `npm test` **596 passati**; `npm run test:e2e` **58 passati, 5 saltati, 0 falliti**.
+- **Gemini reale non verificato**: nessuna chiave disponibile in questa sessione. Prova pronta: `e2e/gemini-live.local.spec.ts` (elenco modelli, verifica, chat in streaming, Ricerca profonda sul web reale con il SearXNG integrato, Ultra di un'iterazione, token fatturati dall'adapter contro la stima). Da lanciare in un proprio terminale: `npm run searxng; npm run build; $env:GEMINI_API_KEY='…'; npx playwright test gemini-live` (la chiave non viene stampata; la cartella dati di prova viene cancellata).
+
 ## Completamento e QA finale (2026-11-26, branch `fase8`, non committato)
 Verifica dello stato reale rispetto ai documenti, correzioni con test di regressione, QA indipendente (8 agenti Haiku in sola lettura, ogni rilievo riverificato sul codice prima di correggerlo). Decisione dell'utente del 2026-11-26: resta l'ADR 021 (SearXNG integrato con Python embeddable), niente Docker. Report: `docs/QA_FINALE_2026-11-26.md`.
 
@@ -405,6 +438,7 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
 - Chiusa con limiti noti (decisione dell'utente del 2026-11-21: chiudere e passare al piano "Studio e Ricerca"): Ricerca profonda con modello grande non provata dal vivo, Brave non provato, formule e avviso di ripiego rinviati al blocco "qualità e resa".
 
 ## Prossimi passi
+- Prova dal vivo di Gemini con una chiave reale (mai in CI): `e2e/gemini-live.local.spec.ts` (comando sopra, sezione "Provider Google Gemini"); poi Ultra con prezzi inseriti a mano, spesa confrontata con la pagina di utilizzo di Google AI Studio, e controllo della riscrittura delle query dei documenti (100 token) con i modelli che ragionano.
 - Da decidere con l'utente: commit su `fase8` del lavoro non committato (SearXNG integrato + correzioni del 2026-11-26); push del branch e, solo su conferma, del tag `v1.0.0` (pubblica la release).
 - Problemi aperti della QA Fase 7.5 (`docs/QA_REPORT.md`, sezione 6): ritarare gli intenti di `task.ts` durante la prova dal vivo della Fase 4.5 (#70, #80, #86, #92 chiusi).
 - Prova dal vivo della Fase 7 con un modello grande: qualità e correttezza delle mini-app generate, quante falliscono, tempo di generazione, adattività su più lezioni.
@@ -418,6 +452,7 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
 - Facoltativo: prova dal vivo con un endpoint `https` diretto (es. OpenRouter, modelli gratuiti) e, se disponibile, con una chiave Anthropic.
 
 ## Problemi aperti
+- Gemini (ADR 022): prezzi da inserire a mano (cambiano per data e livello); con i modelli che ragionano `maxOutputTokens` comprende il ragionamento, quindi le chiamate con un limite basso possono uscire vuote o troncate, e il livello di ragionamento non è configurabile; l'input di Ultra resta stimato (caratteri / 3) anche con Gemini.
 - QA finale 2026-11-26, non corretti (dettagli in `docs/QA_FINALE_2026-11-26.md`):
   - Ultra con un modello senza prezzo: il limite di costo non si applica (solo token), come da ADR 018; la UI mostra "costo sconosciuto".
   - Ultra: prezzo fissato all'avvio della run; cambiare il modello per fase durante una run può far sottostimare il costo.
