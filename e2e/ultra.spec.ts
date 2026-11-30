@@ -95,6 +95,7 @@ test('Conoscenza Ultra: limits confirmed first, progress, crash mid-run, resumed
   await ask(win, 'Perché le api sono importanti?')
   const confirm = win.getByRole('form', { name: it['ultra.confirm'] })
   await expect(confirm.getByRole('status')).toContainText('Stima: circa')
+  await expect(win.locator('.welcome')).toHaveCount(0) // the greeting would overlap the question being confirmed
   await expect(confirm.getByRole('status')).toContainText('0,00 USD') // the mock runs on loopback: a local model, free
   expect(mock.requests.length).toBe(before)
   await confirm.getByLabel(it['ultra.limit.iterations']).fill('0')

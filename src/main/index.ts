@@ -282,7 +282,8 @@ const bundled =
 async function webSearch(): Promise<SearchProvider> {
   const engine = getSearchEngine(db)
   if (engine) return searchProvider({ kind: engine.kind, baseUrl: engine.base_url, apiKey: await searchKey() })
-  if (!bundled) throw new Error(t('research.noEngine'))
+  // A packaged app always ships the bundle: missing means a damaged install or a file removed by an antivirus.
+  if (!bundled) throw new Error(t(app.isPackaged ? 'research.bundleMissing' : 'research.noEngine'))
   return bundledProvider(bundled)
 }
 

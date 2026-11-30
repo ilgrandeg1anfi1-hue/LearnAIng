@@ -131,6 +131,7 @@
   "research.round": "giro {round}",
   "research.sources": "Fonti ({count})",
   "research.analysis": "Analisi delle fonti",
+  "research.bundleMissing": "Il SearXNG integrato manca da questa installazione (python.exe non trovato, forse rimosso da un antivirus): reinstalla LearnAIng oppure scegli un altro motore in Impostazioni → Ricerca web.",
   "research.noEngine": "Nessun motore di ricerca configurato: sceglilo in Impostazioni → Ricerca web.",
   "research.noResults": "La ricerca non ha trovato risultati.",
   "research.noSources": "Nessuna delle pagine trovate si è potuta leggere o era pertinente.",

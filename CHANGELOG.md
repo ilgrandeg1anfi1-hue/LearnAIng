@@ -4,10 +4,29 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 
 ## [Non rilasciato]
 
+## [1.1.0] - 2026-11-30
+Versione per il primo invio al Microsoft Store.
+
 ### Aggiunto
+- **Segnala contenuto** sotto ogni risposta generata (policy 11.16 del Microsoft Store sui contenuti generati dall'AI): apre, dopo la solita conferma del link, una nuova segnalazione su GitHub con versione e modello; il testo della chat non viene mai messo nel link.
+- Materiali per lo Store in `docs/store/` (testi del listing IT/EN, giustificazione di `runFullTrust`, note per la certificazione, screenshot).
 - **Google Gemini come provider nativo** (ADR 022): preset "Google Gemini" in Impostazioni → Aggiungi provider, con il protocollo di Gemini (non quello compatibile OpenAI). Chiave cifrata come le altre e inviata solo nell'header `x-goog-api-key`; elenco dei soli modelli che generano testo, con il loro limite di input; risposte in streaming e interrompibili; risposte bloccate da Google (sicurezza, recitazione) segnalate come errore e non come risposte complete; chiave non valida segnalata come tale; limiti di frequenza e sovraccarichi riprovati due volte prima del ripiego. Funziona con chat, Ricerca, Ricerca profonda, Conoscenza Ultra (anche la ripresa), percorsi e lezioni. Conoscenza Ultra conta l'output fatturato da Gemini (ragionamento compreso) al posto della stima. I prezzi restano da inserire a mano.
 - Migrazione 15: la tabella `providers` accetta il tipo `gemini` (ricostruita mantenendo chiavi, modelli e modelli fissati nelle chat).
 - **SearXNG integrato** (ADR 021): LearnAIng include SearXNG con il suo Python e lo avvia da solo su questo PC (solo `127.0.0.1`, porta casuale), quindi Ricerca, Ricerca profonda e Conoscenza Ultra funzionano subito, senza Docker, WSL, Python o chiavi. Il motore parte all'apertura dell'app, viene riavviato se si blocca o va in crash e si chiude con l'app. È il motore predefinito in Impostazioni → Ricerca web; un tuo SearXNG resta selezionabile.
+
+### Corretto (audit di rilascio, 2026-11-30)
+- Una risposta bloccata dal filtro dei contenuti (OpenAI e compatibili) o rifiutata dal modello (Anthropic) viene segnalata come errore invece di essere salvata come completa.
+- "Cerca server locali" non cancella più tutti i modelli di Ollama o LM Studio quando il server risponde con un elenco vuoto.
+- Ricerca: una pagina che non si riesce a scaricare non impedisce più di leggere un'altra pagina dello stesso sito (prima la Ricerca poteva finire senza fonti).
+- Ricerca profonda: il report dice esplicitamente ciò che le fonti non coprono.
+- Automatica: se il modello non riesce a preparare una lezione interattiva, arriva una spiegazione normale con un avviso invece di un errore.
+- Una finestra vuota all'avvio se le impostazioni non si leggono: ora compare l'errore. Dopo un errore di apertura di una chat non restano i messaggi della chat precedente.
+- L'avviso "modello piccolo" resta visibile anche con la finestra stretta; il messaggio di benvenuto non copre più la conferma di Conoscenza Ultra; chiudere un errore riporta il focus al messaggio.
+- Titoli di chat e nomi di modelli troppo lunghi mostrano il testo intero al passaggio del mouse; gli indirizzi lunghi nel pannello di Conoscenza Ultra vanno a capo.
+- Un file importato con contatori delle mini-app non validi non blocca più la lezione.
+- Se il SearXNG integrato manca dall'installazione, l'errore lo dice (prima: "nessun motore configurato").
+- Pacchetto Store: versione minima Windows 10 1809.
+- Testi: "Passo successivo" (era "Prosegui l'analisi"), "Models per phase".
 
 ### Corretto
 - "Impossibile contattare il motore di ricerca (… ECONNREFUSED 127.0.0.1:8888)": chi aveva salvato il vecchio indirizzo SearXNG precompilato lo ritrova com'era (potrebbe essere un suo server); se non risponde, l'errore spiega il motivo e indica "SearXNG integrato" in Impostazioni → Ricerca web.

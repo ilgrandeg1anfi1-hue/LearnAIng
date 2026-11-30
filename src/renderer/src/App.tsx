@@ -766,7 +766,8 @@ export default function App() {
                         </button>
                       </div>
                     </div>
-                  ) : messages.length === 0 && !live ? (
+                  ) : messages.length === 0 && !live && confirming === null && ultra?.status !== 'interrupted' ? (
+                    // Not under a question already asked (Ultra's confirmation, or its interrupted run): it would overlap it.
                     <Welcome key={currentId ?? 'new'} titles={t('welcome.title')} subtitle={t('welcome.subtitle')} />
                   ) : (
                     messages.map((m) =>

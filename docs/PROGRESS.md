@@ -5,6 +5,8 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
+**Rilascio 1.1.0 per il Microsoft Store: pronto, non inviato** (2026-11-30, branch `fase8`). Pacchetto `dist/learnaing-1.1.0-store.appx`, listing, screenshot e testi per Partner Center in `docs/store/`. L'invio richiede il proprietario dell'account (vedi "Rilascio 1.1.0" sotto). Tag `v1.1.0` locale, non pushato.
+
 **Fase 8 — Dati e rilascio: completata** (2026-11-24, versione **1.0.0**, branch `fase8`, ADR 020). Export `.learnaing` con `VACUUM INTO` senza chiavi API; import con validazione di schema e versione e merge in transazione; modello per fase in Impostazioni (override per chat e per fase); radice della chiavetta USB per il portable; README utente IT/EN; `/security-review` e `/ponytail-audit` eseguiti e corretti. Verifica: vedi la sezione "Fase 8" sotto. Tag `v1.0.0` (locale, **non pushato**: il push del tag pubblica la release, solo dopo la conferma dell'utente).
 
 **Fase 7.5 — Massive Testing & Multi-Agent QA: completata** (2026-11-23, branch `fase7.5`, versione invariata 0.9.0, nessun tag). 121 agenti Haiku (15 tester per area + 106 verificatori) con provider mock: 99 segnalazioni confermate (93 problemi distinti); corretti tutti i critici (1) e gli alti (6), più 20 medi e 6 bassi, ognuno con test di regressione. Restano aperti 15 medi e 51 bassi. Report completo: `docs/QA_REPORT.md`.
@@ -30,6 +32,24 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 **Distribuzione firmata: Microsoft Store** (deciso il 2026-11-20 dopo il rifiuto di SignPath; ADR 006). Exe setup/portable su GitHub non firmati. Passi in "Firma del codice" → Microsoft Store. Identità Partner Center in `signing/store.yml`; installazione MSIX verificata in CI (vedi "Verifica pacchetto Microsoft Store"). **Prima dell'invio: versione ≥ 1.0.0** (vedi "Problemi aperti").
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
+
+## Rilascio 1.1.0 e audit di rilascio (2026-11-30, branch `fase8`)
+Sessione autonoma: completare, verificare e preparare l'invio allo Store. Sei agenti Haiku in sola lettura (Electron/IPC, provider, SearXNG/MSIX, UI/accessibilità, ricerca/lezioni, requisiti Store su learn.microsoft.com); ogni rilievo riverificato sul codice prima di correggerlo.
+
+**Committato prima**: il lavoro già presente e verificato (Gemini, audit del 29/11), commit separato.
+
+**Corretti** (con test dove la logica non è banale):
+- Store, policy 11.16 (AI generativa): mancava un modo per segnalare i contenuti → "Segnala contenuto" sotto ogni risposta (issue GitHub con versione e modello, mai il testo; E2E in `chat.spec.ts`).
+- Provider: `content_filter` (OpenAI) e `refusal` (Anthropic) erano accettati come risposte complete → errore `request` (unit test); `null` in elenchi/parti Gemini; "Cerca server locali" con un elenco vuoto cancellava tutti i modelli del provider.
+- Ricerca: una pagina che non si scarica consumava il posto del suo sito (Ricerca normale = 1 per sito → nessuna fonte) (unit test); la Ricerca profonda ora dichiara ciò che le fonti non coprono.
+- Lezioni: in Automatica un piano non valido dava solo un errore → spiegazione normale con avviso (E2E); contatori delle mini-app da un import non validi → niente `RangeError` (unit test).
+- UI: finestra vuota se le impostazioni non si caricano; messaggi della chat precedente sotto il titolo di un'altra dopo un errore; avviso "modello piccolo" nascosto sotto 760 px; focus perso chiudendo l'errore; benvenuto sovrapposto alla conferma di Conoscenza Ultra (trovato negli screenshot, E2E in `ultra.spec.ts`); tooltip su titoli e modelli troncati; URL lunghi in Ultra; colori fuori tema; "Prosegui l'analisi" → "Passo successivo", "Models per phase".
+- SearXNG integrato mancante in un'app installata: messaggio che indica la causa invece di "nessun motore configurato".
+- MSIX: `MinVersion` 10.0.17763.0 (Windows 10 1809, minimo dello Store per MSIX) e `MaxVersionTested` 10.0.26100.0 al posto del default 10.0.14316 di electron-builder.
+
+**Prova dal vivo** (`e2e/ollama-live.local.spec.ts`, Ollama `qwen2.5:0.5b` + SearXNG integrato, web reale): "Cerca server locali" trova Ollama, il modello si attiva e passa la verifica, la Chat risponde in streaming, la Ricerca trova 4 fonti reali (Wikipedia it/en, Britannica…). Il testo delle risposte del modello da 0,5B è sbagliato e ripete la risposta precedente: limite del modello (l'app avvisa che è piccolo), non verificato con un modello grande.
+
+**Non corretti (aperti)**: Ultra: report tagliato dal tetto di output non segnato come troncato; analisi delle lacune non valida chiude come `complete`; verifica: una citazione di 12 caratteri basta (soglia, vedi B-3); pagine indicate dall'utente soggette al limite per sito; debounce del salvataggio delle mini-app; `.pyd` non firmati del bundle (SAC li ha accettati su questo PC); il test MSIX in CI non esercita SearXNG.
 
 ## Audit di sicurezza autonomo (2026-11-29, branch `fase8`, non committato)
 Ripresi i rilievi ancora aperti di `docs/FINAL_SECURITY_AUDIT.md` (MEDIA-1/2/3 e B-1 erano già corretti) e rivisto il codice scritto dopo quell'audit (SearXNG integrato, adapter Gemini, migrazione 15): nessun problema nuovo nel codice di confine. Le modifiche di questa sessione sono separate da quelle Gemini già presenti nell'albero (diff iniziale salvato fuori dal repo).

@@ -9,4 +9,7 @@ appx:
   publisherDisplayName: ginafi
   applicationId: LearnAIng
   languages: [it-IT, en-US]
+  # electron-builder's default (10.0.14316, Windows 10 1607) is older than what Electron 45 runs on.
+  minVersion: 10.0.17763.0
+  maxVersionTested: 10.0.26100.0
   artifactName: ${name}-${version}-store.${ext}
