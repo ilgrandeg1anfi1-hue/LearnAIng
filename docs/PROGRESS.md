@@ -5,7 +5,7 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
-**Rilascio 1.1.0 per il Microsoft Store: pronto, non inviato** (2026-11-30, branch `fase8`). Pacchetto `dist/learnaing-1.1.0-store.appx`, listing, screenshot e testi per Partner Center in `docs/store/`. L'invio richiede il proprietario dell'account (vedi "Rilascio 1.1.0" sotto). Tag `v1.1.0` locale, non pushato.
+**Rilascio 1.1.0 per il Microsoft Store: pronto, non inviato** (2026-11-30, branch `fase8`). Pacchetto `dist/learnaing-1.1.0-store.appx`, listing, screenshot, logo dello Store e **stato dell'invio** in `docs/store/LISTING.md`. L'invio richiede il proprietario dell'account: Partner Center non era raggiungibile dalla sessione autonoma (vedi "Preparazione dell'invio allo Store" sotto). Tag `v1.1.0` locale, non pushato.
 
 **Fase 8 — Dati e rilascio: completata** (2026-11-24, versione **1.0.0**, branch `fase8`, ADR 020). Export `.learnaing` con `VACUUM INTO` senza chiavi API; import con validazione di schema e versione e merge in transazione; modello per fase in Impostazioni (override per chat e per fase); radice della chiavetta USB per il portable; README utente IT/EN; `/security-review` e `/ponytail-audit` eseguiti e corretti. Verifica: vedi la sezione "Fase 8" sotto. Tag `v1.0.0` (locale, **non pushato**: il push del tag pubblica la release, solo dopo la conferma dell'utente).
 
@@ -32,6 +32,21 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 **Distribuzione firmata: Microsoft Store** (deciso il 2026-11-20 dopo il rifiuto di SignPath; ADR 006). Exe setup/portable su GitHub non firmati. Passi in "Firma del codice" → Microsoft Store. Identità Partner Center in `signing/store.yml`; installazione MSIX verificata in CI (vedi "Verifica pacchetto Microsoft Store"). **Prima dell'invio: versione ≥ 1.0.0** (vedi "Problemi aperti").
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
+
+## Preparazione dell'invio allo Store (2026-11-30 sera, branch `fase8`)
+Sessione autonoma con l'obiettivo di pubblicare. **Invio non fatto**: in questa sessione non c'era nessuno strumento per usare un browser (né Claude in Chrome né computer use) e nessuna credenziale dell'API di invio di Partner Center (`msstore` non configurato). Nessuna azione verso l'esterno: niente push, niente tag remoti.
+
+**Trovati e corretti** (ognuno con un test rosso senza la correzione, verificato per mutazione):
+- Pacchetto: `out/main/index.js` conteneva `C:/Users/<utente>/Desktop/Progetto/...` (commenti di modulo di Rolldown sugli id `?nodeWorker&importer=` di electron-vite). Plugin `strip-local-paths` in `electron.vite.config.ts`; E2E `app.spec.ts` controlla `out/main` e `out/preload`.
+- Verifica (ADR 017): con `qwen2.5:7b` il pannello mostrava affermazioni inventate in inglese ("The study was funded by the National Institutes of Health") sotto un report in italiano, e una contraddizione senza passaggi. `toEvidence` riceve il report: scarta le affermazioni con meno di metà delle parole nel report e le contraddizioni senza passaggi trovati (unit test in `verify.test.ts`; fixture di `research.test.ts` e `ultra.test.ts` allineate).
+
+**Aggiunto**: logo dello Store (`docs/store/art/`: icona 300×300, poster 2:3, box art 1:1, dalle stesse regole di `render-icons.mjs`, testo fuori dal terzo inferiore come chiede Microsoft); screenshot `08-ricerca` e `09-ricerca-profonda` con un modello locale reale e il web reale (test `Store screenshots: research`, variabile `OLLAMA_LIVE`); stato dell'invio e bloccanti in `docs/store/LISTING.md`.
+
+**Verifica**: `npm run lint` verde; `npm test` **608 passati**; `npm run test:e2e` **61 passati, 8 saltati** (locali/exe), 0 falliti; `npm run dist:store` verde. Pacchetto: `makeappx unpack` riuscito (blockmap e file integri), manifest `ginafi.LearnAIng` 1.1.0.0 x64, `MinVersion` 10.0.17763.0, solo `runFullTrust`; nessun segreto, percorso o email personale nei file (asar estratto e binari); fuse attivi (`RunAsNode` off, integrità dell'asar on). SHA256 e dimensione in `docs/store/LISTING.md`.
+
+**Non verificato qui**: installazione e avvio dell'appx (serve un certificato di test fidato a livello di macchina o la modalità sviluppatore: account senza diritti di amministratore, Smart App Control attivo). Lo fa il workflow `msix.yml` al push di `verify/store-msix` (non fatto: azione verso l'esterno). L'ultima prova in CI (run 44784470559, 2026-11-20, verde) era sulla 0.1.0: senza SearXNG, Gemini e le fasi successive.
+
+**Prossimi passi (proprietario dell'account)**: vedi "Stato dell'invio" e "Passi per l'invio" in `docs/store/LISTING.md`.
 
 ## Rilascio 1.1.0 e audit di rilascio (2026-11-30, branch `fase8`)
 Sessione autonoma: completare, verificare e preparare l'invio allo Store. Sei agenti Haiku in sola lettura (Electron/IPC, provider, SearXNG/MSIX, UI/accessibilità, ricerca/lezioni, requisiti Store su learn.microsoft.com); ogni rilievo riverificato sul codice prima di correggerlo.

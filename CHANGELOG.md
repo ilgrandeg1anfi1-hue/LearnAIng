@@ -9,7 +9,7 @@ Versione per il primo invio al Microsoft Store.
 
 ### Aggiunto
 - **Segnala contenuto** sotto ogni risposta generata (policy 11.16 del Microsoft Store sui contenuti generati dall'AI): apre, dopo la solita conferma del link, una nuova segnalazione su GitHub con versione e modello; il testo della chat non viene mai messo nel link.
-- Materiali per lo Store in `docs/store/` (testi del listing IT/EN, giustificazione di `runFullTrust`, note per la certificazione, screenshot).
+- Materiali per lo Store in `docs/store/` (testi del listing IT/EN, giustificazione di `runFullTrust`, note per la certificazione, screenshot, poster 2:3, box art 1:1 e icona 300×300 generati da `build/icon.svg` con `scripts/render-icons.mjs`).
 - **Google Gemini come provider nativo** (ADR 022): preset "Google Gemini" in Impostazioni → Aggiungi provider, con il protocollo di Gemini (non quello compatibile OpenAI). Chiave cifrata come le altre e inviata solo nell'header `x-goog-api-key`; elenco dei soli modelli che generano testo, con il loro limite di input; risposte in streaming e interrompibili; risposte bloccate da Google (sicurezza, recitazione) segnalate come errore e non come risposte complete; chiave non valida segnalata come tale; limiti di frequenza e sovraccarichi riprovati due volte prima del ripiego. Funziona con chat, Ricerca, Ricerca profonda, Conoscenza Ultra (anche la ripresa), percorsi e lezioni. Conoscenza Ultra conta l'output fatturato da Gemini (ragionamento compreso) al posto della stima. I prezzi restano da inserire a mano.
 - Migrazione 15: la tabella `providers` accetta il tipo `gemini` (ricostruita mantenendo chiavi, modelli e modelli fissati nelle chat).
 - **SearXNG integrato** (ADR 021): LearnAIng include SearXNG con il suo Python e lo avvia da solo su questo PC (solo `127.0.0.1`, porta casuale), quindi Ricerca, Ricerca profonda e Conoscenza Ultra funzionano subito, senza Docker, WSL, Python o chiavi. Il motore parte all'apertura dell'app, viene riavviato se si blocca o va in crash e si chiude con l'app. È il motore predefinito in Impostazioni → Ricerca web; un tuo SearXNG resta selezionabile.
@@ -28,6 +28,8 @@ Versione per il primo invio al Microsoft Store.
 - Un server compatibile OpenAI che non supporta lo streaming dà un errore chiaro invece di "errore di rete".
 - Se la scelta del modello di una chat non si salva, il menu torna al modello in uso.
 - Se il SearXNG integrato manca dall'installazione, l'errore lo dice (prima: "nessun motore configurato").
+- Verifica delle affermazioni: un'affermazione che non compare nel report (alcuni modelli piccoli ne inventano, anche in un'altra lingua) e una contraddizione senza nessun passaggio trovato nelle pagine non vengono più mostrate (trovato negli screenshot con un modello locale da 7B, ADR 017).
+- Il codice compilato non contiene più il percorso della cartella del progetto sul PC di build (con il nome utente di Windows): lo inseriva un commento generato per i worker.
 - Pacchetto Store: versione minima Windows 10 1809.
 - Testi: "Passo successivo" (era "Prosegui l'analisi"), "Models per phase".
 

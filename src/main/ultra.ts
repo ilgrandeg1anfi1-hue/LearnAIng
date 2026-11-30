@@ -448,7 +448,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     // Facts are the model's words: the verifier gets the lines of each page sharing most with them (as in deep mode).
     const shown = w.sources.map((s, i) => ({ ...s, text: passages(w.pages[i], s.text) }))
     try {
-      w.evidence = (await askJson(json(OUT.verify), 'synthesize', verifyMessages(w.report, shown), (v) => toEvidence(v, w.pages))) ?? { claims: [], conflicts: [] }
+      w.evidence = (await askJson(json(OUT.verify), 'synthesize', verifyMessages(w.report, shown), (v) => toEvidence(v, w.pages, report.answer))) ?? { claims: [], conflicts: [] }
     } catch (e) {
       if (stopOf(e)) {
         // The new report stays, unchecked.

@@ -197,3 +197,48 @@ test('Store screenshots', async () => {
   await shot(app, win, '07-conoscenza-ultra')
   await app.close()
 })
+
+// Research shows real pages, so it needs a real local model and the built-in SearXNG on the real web:
+//   npm run searxng; npm run build; $env:SCREENSHOTS='1'; $env:OLLAMA_LIVE='qwen2.5:7b'; npx playwright test store-screenshots -g research --project=openai-compatible
+// The model's answer is live: read it before using the screenshot.
+test('Store screenshots: research', async () => {
+  const model = process.env.OLLAMA_LIVE
+  test.skip(!model, 'OLLAMA_LIVE not set')
+  test.setTimeout(60 * 60_000)
+  const app = await electron.launch({
+    args: ['.', '--lang=it-IT'],
+    env: { ...process.env, LEARNAING_DATA_DIR: test.info().outputPath('dati'), LEARNAING_SEARXNG_DIR: join(__dirname, '../vendor/searxng') }
+  })
+  const win = await app.firstWindow()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900))
+  await win.emulateMedia({ colorScheme: null })
+
+  await win.getByRole('button', { name: it['settings.open'], exact: true }).click()
+  await win.getByRole('button', { name: it['provider.discover'] }).click()
+  const enable = win.getByRole('checkbox', { name: `${it['models.enabled']}: ${model}` })
+  await enable.click()
+  await expect(enable).toBeChecked({ timeout: 120_000 })
+  await win.getByRole('button', { name: it['settings.back'] }).click()
+
+  const runs = [
+    ['normal', 'Qual è la differenza tra virus e batteri?', '08-ricerca', 'light'],
+    ['deep', 'Perché le api sono importanti per l’agricoltura?', '09-ricerca-profonda', 'dark']
+  ] as const
+  for (const [mode, question, name, theme] of runs) {
+    await win.getByRole('button', { name: it['chat.new'] }).first().click()
+    await win.getByRole('radio', { name: it[`mode.${mode}`], exact: true }).check()
+    await win.getByRole('textbox', { name: it['composer.label'] }).fill(question)
+    await win.getByRole('button', { name: it['composer.send'] }).click()
+    const reply = win.locator('article.message.assistant:not([aria-busy="true"])').last()
+    await expect(reply.or(win.getByRole('alert'))).toBeVisible({ timeout: 30 * 60_000 })
+    await expect(win.getByRole('alert')).toHaveCount(0)
+    console.log(name, (await reply.innerText()).slice(0, 3000))
+    await reply.locator('details.sources summary').click()
+    // The verification panel, when the model listed claims to check.
+    const evidence = reply.locator('.evidence-summary button')
+    if (await evidence.count()) await evidence.click()
+    await reply.scrollIntoViewIfNeeded()
+    await shot(app, win, name, theme)
+  }
+  await app.close()
+})

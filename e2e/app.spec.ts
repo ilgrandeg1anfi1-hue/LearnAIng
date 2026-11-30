@@ -1,5 +1,7 @@
 import { _electron as electron, expect, test } from '@playwright/test'
 import pkg from '../package.json'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 test('opens the window with an isolated, locked-down renderer', async () => {
   const dataDir = test.info().outputPath('data')
@@ -40,4 +42,9 @@ test('opens the window with an isolated, locked-down renderer', async () => {
   expect(win.url()).toBe(url)
 
   await app.close()
+})
+
+test('the shipped bundle carries no path of the build machine', () => {
+  for (const dir of ['out/main', 'out/preload'])
+    for (const f of readdirSync(dir)) expect(readFileSync(join(dir, f), 'utf8').match(/.{0,40}(importer=|[A-Za-z]:[\\/]Users[\\/]).{0,40}/i)?.[0], f).toBeUndefined()
 })

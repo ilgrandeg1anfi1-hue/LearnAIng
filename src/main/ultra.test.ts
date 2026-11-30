@@ -102,7 +102,7 @@ function fake(o: Options = {}) {
     }
     if (kind === 'verify') {
       const line = /<source n="1"[^>]*>\n([^\n]*)/.exec(user)?.[1] ?? ''
-      return JSON.stringify({ claims: [{ text: 'Le api impollinano il 75% delle colture.', kind: 'fact', cites: [{ n: 1, quote: line }] }, { text: 'Inventata.', kind: 'fact', cites: [{ n: 1, quote: 'frase che non esiste nella pagina' }] }], conflicts: [] })
+      return JSON.stringify({ claims: [{ text: 'Le api impollinano il 75% delle colture.', kind: 'fact', cites: [{ n: 1, quote: line }] }, { text: 'Le api impollinano il 75%.', kind: 'fact', cites: [{ n: 1, quote: 'frase che non esiste nella pagina' }] }], conflicts: [] })
     }
     return '{}'
   }

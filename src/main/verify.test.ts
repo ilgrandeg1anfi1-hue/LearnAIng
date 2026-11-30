@@ -70,9 +70,10 @@ describe('locate', () => {
 
 describe('toEvidence', () => {
   const pages = ['Le api impollinano il 75% delle colture alimentari.', 'Secondo altri studi le api impollinano il 35% delle colture.']
+  const report = 'Le api impollinano il 75% delle colture. Inventata, mista: quote from the wrong source.'
 
   it('a claim whose quotes are all in their sources is verified, linked to the right source and passage', () => {
-    const e = toEvidence({ claims: [{ text: 'Le api impollinano il 75% delle colture.', kind: 'fact', cites: [{ n: 1, quote: 'Le api impollinano il 75% delle colture' }] }], conflicts: [] }, pages)
+    const e = toEvidence({ claims: [{ text: 'Le api impollinano il 75% delle colture.', kind: 'fact', cites: [{ n: 1, quote: 'Le api impollinano il 75% delle colture' }] }], conflicts: [] }, pages, report)
     expect(e?.claims).toEqual([
       {
         text: 'Le api impollinano il 75% delle colture.',
@@ -94,7 +95,8 @@ describe('toEvidence', () => {
         ],
         conflicts: []
       },
-      pages
+      pages,
+      report
     )!
     expect(e.claims.map((c) => c.verified)).toEqual([false, false, false])
     expect(e.claims[0].quotes[0]).toMatchObject({ found: false, match: '', before: '', after: '' })
@@ -102,21 +104,21 @@ describe('toEvidence', () => {
   })
 
   it('a citation of a source that does not exist is kept, not found; a claim without quotes is unverified', () => {
-    const e = toEvidence({ claims: [{ text: 'A.', kind: 'fact', cites: [{ n: 7, quote: 'Le api impollinano il 75% delle colture' }] }, { text: 'B.', kind: 'hypothesis', cites: [] }] }, pages)!
+    const e = toEvidence({ claims: [{ text: 'A.', kind: 'fact', cites: [{ n: 7, quote: 'Le api impollinano il 75% delle colture' }] }, { text: 'B.', kind: 'hypothesis', cites: [] }] }, pages, report)!
     expect(e.claims[0]).toMatchObject({ verified: false, quotes: [{ n: 7, found: false }] })
     expect(e.claims[1]).toMatchObject({ verified: false, quotes: [], kind: 'hypothesis' })
     expect(e.conflicts).toEqual([]) // missing list: none
   })
 
   it('kinds: an unknown one reads as uncertain; malformed items are dropped', () => {
-    const e = toEvidence({ claims: [{ text: 'X.', kind: 'certain', cites: [{ n: '1', quote: 'x' }, 'no', { n: 1 }] }, { kind: 'fact' }, 'text', null] }, pages)!
+    const e = toEvidence({ claims: [{ text: 'X.', kind: 'certain', cites: [{ n: '1', quote: 'x' }, 'no', { n: 1 }] }, { kind: 'fact' }, 'text', null] }, pages, report)!
     expect(e.claims).toEqual([{ text: 'X.', kind: 'uncertain', verified: false, quotes: [] }])
   })
 
   it('the wrong shape is undefined (askJson retries)', () => {
-    expect(toEvidence(undefined, pages)).toBeUndefined()
-    expect(toEvidence({ claims: 'none' }, pages)).toBeUndefined()
-    expect(toEvidence([], pages)).toBeUndefined()
+    expect(toEvidence(undefined, pages, report)).toBeUndefined()
+    expect(toEvidence({ claims: 'none' }, pages, report)).toBeUndefined()
+    expect(toEvidence([], pages, report)).toBeUndefined()
   })
 
   it('contradictory sources: the conflict is reported, verified when both passages are found in two sources', () => {
@@ -130,7 +132,8 @@ describe('toEvidence', () => {
           { note: 'one side only', sides: [{ n: 1, quote: 'impollinano il 75% delle colture' }] }
         ]
       },
-      pages
+      pages,
+      report
     )!
     expect(e.conflicts.map((c) => [c.note, c.verified])).toEqual([
       ['75% contro 35%', true],
@@ -143,9 +146,26 @@ describe('toEvidence', () => {
     ])
   })
 
+  it("claims that are not in the report and contradictions found in no page are dropped (the model's own text)", () => {
+    const e = toEvidence(
+      {
+        claims: [
+          { text: 'The study was funded by the National Institutes of Health.', kind: 'fact', cites: [{ n: 1, quote: 'funded by the National Institutes of Health' }] },
+          { text: 'Le api impollinano tre quarti delle colture.', kind: 'fact', cites: [] }, // paraphrase: most words are the report's
+          { text: 'Il 75%.', kind: 'fact', cites: [] } // no word to judge by: kept
+        ],
+        conflicts: [{ note: 'Dates of study commencement differ', sides: [{ n: 1, quote: 'the study began in 2019' }, { n: 2, quote: 'the study began in 2020' }] }]
+      },
+      pages,
+      'Le api impollinano il 75% delle colture alimentari, secondo la FAO.'
+    )!
+    expect(e.claims.map((c) => c.text)).toEqual(['Le api impollinano tre quarti delle colture.', 'Il 75%.'])
+    expect(e.conflicts).toEqual([])
+  })
+
   it('caps the number of claims', () => {
     const claims = Array.from({ length: 60 }, (_, i) => ({ text: `C${i}`, kind: 'fact', cites: [] }))
-    expect(toEvidence({ claims }, pages)!.claims.length).toBe(40)
+    expect(toEvidence({ claims }, pages, report)!.claims.length).toBe(40)
   })
 })
 
@@ -176,8 +196,9 @@ describe('parseEvidence', () => {
 
 describe('toEvidence: citations that cannot be checked (QA 2026-11-23)', () => {
   const pages = ['Le api impollinano il 75% delle colture alimentari.', 'Secondo altri studi le api impollinano il 35% delle colture.']
+  const report = 'Le api impollinano il 75% delle colture. Inventata, mista: quote from the wrong source.'
   const REAL = 'Le api impollinano il 75% delle colture'
-  const claim = (cites: unknown[]) => toEvidence({ claims: [{ text: 'C.', kind: 'fact', cites }], conflicts: [] }, pages)!.claims[0]
+  const claim = (cites: unknown[]) => toEvidence({ claims: [{ text: 'C.', kind: 'fact', cites }], conflicts: [] }, pages, report)!.claims[0]
 
   it('a citation with index 0, negative, too large or without a quote leaves the claim unverified', () => {
     for (const bad of [{ n: 0, quote: REAL }, { n: -1, quote: REAL }, { n: 1000, quote: REAL }, { n: 1, quote: '' }, 'testo']) {

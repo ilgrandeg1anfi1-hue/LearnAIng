@@ -550,6 +550,7 @@ describe('verification of the answer (ADR 017)', () => {
   it('deep: the verifier sees the pages’ own lines, not the extracted facts; quotes of the facts’ wording do not verify', async () => {
     const f = fake({
       extract: () => JSON.stringify({ relevant: true, facts: ['Tre quarti delle colture dipendono dalle api.'] }),
+      synthesize: () => 'Le api impollinano il 75% delle colture [1]. Tre quarti delle colture dipendono dalle api [1].',
       verify: () =>
         JSON.stringify({
           claims: [
@@ -563,7 +564,7 @@ describe('verification of the answer (ADR 017)', () => {
     expect(sources[0].text).toBe('Tre quarti delle colture dipendono dalle api.') // what the report was written from
     const shown = verifyCall(f).messages[1].content
     expect(shown).toContain(PAGES[sources[0].url])
-    expect(shown).not.toContain('Tre quarti')
+    expect(shown.split('<sources>')[1]).not.toContain('Tre quarti') // the report has the facts' words, the sources do not
     expect(evidence.claims.map((c) => c.verified)).toEqual([true, false])
   })
 

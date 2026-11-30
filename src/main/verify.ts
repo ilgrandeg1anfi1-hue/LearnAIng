@@ -1,7 +1,8 @@
 // Verification of a research report (ADR 017). The model lists the report's claims, classifies each one and quotes, for
 // every source it cites, the passage that backs it; it also names passages of two sources that contradict each other.
 // The code trusts none of it: a quote counts only if it is a normalized substring of the page as downloaded, and a claim
-// is verified only when it has quotes and all of them are found. Pure: no model call, no electron import.
+// is verified only when it has quotes and all of them are found. A claim whose words are mostly not in the report, or a
+// contradiction with no passage found in any page, is the model's own text and is dropped. Pure: no model call, no electron import.
 
 export type ClaimKind = 'fact' | 'hypothesis' | 'uncertain'
 export const claimKinds: readonly ClaimKind[] = ['fact', 'hypothesis', 'uncertain']
@@ -100,16 +101,27 @@ export function locate(quote: string, page: Normalized): { before: string; match
   return { before: source.slice(Math.max(0, start - CONTEXT), start), match: source.slice(start, end), after: source.slice(end, end + CONTEXT) }
 }
 
+/** Words of 4+ letters or digits, normalized. */
+const words = (s: string) => new Set(normalize(s).text.match(/[\p{L}\p{N}]{4,}/gu) ?? [])
+/** At least half of the claim's words are in the report (a claim with none of 4+ characters cannot be judged: kept). */
+const inReport = (claim: string, report: Set<string>) => {
+  const w = [...words(claim)]
+  return w.filter((x) => report.has(x)).length * 2 >= w.length
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 
 /**
  * The model's reply `{"claims": [{"text", "kind", "cites": [{"n", "quote"}]}], "conflicts": [{"note", "sides": [...]}]}`
- * checked against `pages` (pages[n - 1] = the text of source n as downloaded). Undefined if the shape is wrong.
- * A quote of a source that does not exist is kept, not found: an invented citation leaves its claim unverified.
+ * checked against `pages` (pages[n - 1] = the text of source n as downloaded) and `report`, the answer it checks.
+ * Undefined if the shape is wrong. A quote of a source that does not exist is kept, not found: an invented citation
+ * leaves its claim unverified. Small models list claims of their own (seen with a 7B model: "The study was funded by
+ * the National Institutes of Health" under an Italian report on photosynthesis): those are dropped.
  */
-export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
+export function toEvidence(v: unknown, pages: string[], report: string): Evidence | undefined {
   if (!isRecord(v) || !Array.isArray(v.claims)) return undefined
+  const reportWords = words(report)
   const normalized = new Map<number, Normalized>()
   const quote = (q: unknown): Quote | undefined => {
     if (!isRecord(q) || !Number.isInteger(q.n) || (q.n as number) < 1 || (q.n as number) > 999) return undefined
@@ -137,7 +149,7 @@ export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
       const kind = claimKinds.includes(c.kind as ClaimKind) ? (c.kind as ClaimKind) : 'uncertain'
       return { text: str(c.text, TEXT_MAX), kind, verified: cites.ok, quotes: cites.shown }
     })
-    .filter((c) => c.text)
+    .filter((c) => c.text && inReport(c.text, reportWords))
     .slice(0, CLAIMS_MAX)
   const conflicts = (Array.isArray(v.conflicts) ? v.conflicts : [])
     .filter(isRecord)
@@ -145,7 +157,7 @@ export function toEvidence(v: unknown, pages: string[]): Evidence | undefined {
       const sides = quotes(c.sides)
       return { note: str(c.note, TEXT_MAX), verified: sides.ok && new Set(sides.shown.map((q) => q.n)).size >= 2, quotes: sides.shown }
     })
-    .filter((c) => c.note && c.quotes.length >= 2)
+    .filter((c) => c.note && c.quotes.length >= 2 && c.quotes.some((q) => q.found))
     .slice(0, CONFLICTS_MAX)
   return { claims, conflicts }
 }

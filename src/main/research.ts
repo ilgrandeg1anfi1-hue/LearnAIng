@@ -486,7 +486,7 @@ export function verifyMessages(report: string, sources: Source[]): ChatMessage[]
 async function verify(deps: Deps, answer: string, shown: Source[], pages: string[]): Promise<Evidence> {
   deps.progress({ stage: 'verify', round: 0, done: 0, total: 1 })
   try {
-    return (await askJson(deps, 'synthesize', verifyMessages(answer, shown), (v) => toEvidence(v, pages))) ?? { claims: [], conflicts: [] }
+    return (await askJson(deps, 'synthesize', verifyMessages(answer, shown), (v) => toEvidence(v, pages, answer))) ?? { claims: [], conflicts: [] }
   } catch {
     // A failed check must not cost the answer the user already read; Stop still stops.
     deps.signal.throwIfAborted()

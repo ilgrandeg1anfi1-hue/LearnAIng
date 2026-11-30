@@ -4,6 +4,24 @@ Testi pronti da incollare in Partner Center (https://partner.microsoft.com → A
 
 Ogni affermazione qui sotto descrive solo ciò che l'app fa davvero (vedi README e PRIVACY). Non aggiungere certificazioni, garanzie o funzioni che non esistono.
 
+## Stato dell'invio
+Aggiornare questa tabella a ogni passo in Partner Center.
+
+| Voce | Valore |
+|---|---|
+| Identità del pacchetto | `ginafi.LearnAIng`, publisher `CN=BB687092-540B-4E7F-80F7-703E81CC06CA`, nome visualizzato `ginafi` (`signing/store.yml`) |
+| Store ID / link | da leggere in Partner Center → LearnAIng → Gestione prodotto → Identità del prodotto (non accessibile dalle sessioni automatiche) |
+| Pacchetto pronto | `dist/learnaing-1.1.0-store.appx`, versione `1.1.0.0`, x64, Windows 10 1809+, 205 855 670 byte, SHA256 `ea85a06cdac6b302571ac2ac453daa84e0f7abaf1882b28fc79da82d5bc8cab9`, tag `v1.1.0` (costruito il 2026-11-30) |
+| Invio | **non creato** (2026-11-30): la sessione autonoma non aveva accesso a Partner Center (nessun browser automatizzabile, nessuna credenziale dell'API di invio) |
+| Certificazione | — |
+| Feedback Microsoft | — |
+
+Bloccanti, tutti del proprietario dell'account:
+1. **Informativa privacy pubblica e aggiornata**: l'URL punta a `main`, che ha ancora la versione del 20/11 (senza Gemini né SearXNG integrato). Serve `git push` del branch di rilascio e il merge in `main` (azione verso l'esterno: non fatta senza conferma).
+2. **Partner Center**: accesso con l'account sviluppatore, poi i passi sotto.
+3. **Classificazione IARC** e **dichiarazioni**: sono dichiarazioni legali del titolare (fatti utili sotto).
+4. **Prezzo e mercati**: decisione del titolare (suggerito: gratuito, tutti i mercati).
+
 ## Passi per l'invio (solo il proprietario dell'account)
 1. Rendi pubblica l'informativa aggiornata: `git push origin fase8` e unisci in `main` (l'URL della privacy punta a `main/PRIVACY.md`; oggi `main` ha la versione del 20/11, senza Gemini né SearXNG).
 2. Partner Center → App e giochi → LearnAIng → **Avvia l'invio**.
@@ -11,7 +29,7 @@ Ogni affermazione qui sotto descrive solo ciò che l'app fa davvero (vedi README
 4. **Proprietà**: categoria, URL privacy, sito, supporto (sotto).
 5. **Classificazioni per età**: questionario IARC (sotto i fatti utili; le risposte sono una tua dichiarazione).
 6. **Pacchetti**: carica `dist/learnaing-1.1.0-store.appx` e attendi "Convalidato".
-7. **Elenchi dello Store**: italiano e inglese, testi e screenshot sotto.
+7. **Elenchi dello Store**: italiano e inglese, testi e screenshot sotto; in "Logo dello Store" l'icona 300×300 (e, facoltativi, poster e box art) da `docs/store/art/`.
 8. **Opzioni di invio**: giustificazione di `runFullTrust` e note per la certificazione (sotto); indica l'uso di AI generativa se il modulo lo chiede.
 9. **Invia per la certificazione**.
 
@@ -134,6 +152,15 @@ Google Gemini as a provider; built-in SearXNG search engine, nothing to install;
 
 **Copyright**: © 2026 ilgrandeg1anfi1. MIT License; third-party components under their own licenses (SearXNG AGPL-3.0, Python PSF), listed in `resources/searxng/THIRD-PARTY-NOTICES.txt`.
 
+## Logo dello Store (`docs/store/art/`)
+Generati da `build/icon.svg` con `npx electron scripts/render-icons.mjs`; nome e icona restano nei due terzi superiori (lo Store copre il terzo inferiore), testo bianco su grigio scuro.
+
+| File | Campo in Partner Center | Note |
+|---|---|---|
+| `tile-300x300.png` | Icona del riquadro dell'app 1:1 (300×300) | consigliata da Microsoft; senza, lo Store usa il logo del pacchetto |
+| `poster-1440x2160.png` | Poster 2:3 | facoltativa per le app (obbligatoria solo per Xbox) |
+| `boxart-2160x2160.png` | Box art 1:1 | facoltativa per le app (obbligatoria solo per Xbox) |
+
 ## Screenshot (`docs/store/screenshots/`, 2000×1125 PNG)
 Contenuti dimostrativi scritti a mano e controllati (fisica e matematica corrette), risposte servite da un modello finto: l'interfaccia è quella reale. Rigenerarli: `npm run build; $env:SCREENSHOTS='1'; npx playwright test store-screenshots --project=openai-compatible`.
 
@@ -146,5 +173,7 @@ Contenuti dimostrativi scritti a mano e controllati (fisica e matematica corrett
 | `05-impostazioni.png` | Modelli locali o cloud, scelti da te | Local or cloud models, your choice |
 | `06-percorso.png` | Percorsi di studio con capitoli e progressi | Study courses with chapters and progress |
 | `07-conoscenza-ultra.png` | Conoscenza Ultra: ricerca iterativa entro un budget | Conoscenza Ultra: iterative research within a budget |
+| `08-ricerca.png` | Ricerca sul web con fonti e verifica delle affermazioni | Web research with sources and claim verification |
+| `09-ricerca-profonda.png` | Ricerca profonda: più ricerche, ripasso e fonti, in tema scuro | Deep research: several searches, review and sources, dark theme |
 
-Nessuno screenshot mostra la Ricerca con fonti web: andrebbe fatto con un modello e un web reali (le fonti finte mostrerebbero indirizzi 127.0.0.1).
+`08` e `09` sono **risposte reali** di un modello locale (Ollama `qwen2.5:7b`) con il SearXNG integrato sul web reale (30/11/2026): fonti, citazioni e verifica sono quelle prodotte dall'app. Il testo è del modello, non corretto a mano: in `08` il titolo "Quando Scegliere Cui Trattamento" è sgrammaticato e il pannello mostra 1 affermazione verificata su 4 (il modello piccolo copia male i passaggi). Rigenerarli: `npm run searxng; npm run build; ollama pull qwen2.5:7b; $env:SCREENSHOTS='1'; $env:OLLAMA_LIVE='qwen2.5:7b'; npx playwright test store-screenshots -g research --project=openai-compatible`, poi rileggere il testo prima di usarli. Se preferisci un elenco senza testo di un modello reale, carica solo `01`–`07`.
