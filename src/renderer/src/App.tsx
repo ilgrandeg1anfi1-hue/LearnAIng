@@ -447,12 +447,14 @@ export default function App() {
 
   async function chooseModel(value: string) {
     const id = value === '' ? null : Number(value)
+    const before = modelId
     setModelId(id)
     if (currentId === null) return
     try {
       await window.api.setChatModel(currentId, id)
       setChats(await window.api.listChats())
     } catch (e) {
+      setModelId(before) // not saved: the menu must keep showing the model the chat really uses
       fail(e)
     }
   }

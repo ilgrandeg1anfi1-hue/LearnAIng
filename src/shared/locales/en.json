@@ -283,6 +283,7 @@
   "research.budget": "The budget is not enough for even a first report: raise the tokens, cost or time.",
   "ultra.stopped": "Ultra Knowledge stopped: {reason}. Some gaps may still be open (see the analysis).",
   "ultra.stop.complete": "no gaps left",
+  "ultra.stop.plan": "the model could not say what is still missing",
   "ultra.stop.iterations": "iteration limit reached",
   "ultra.stop.sources": "source limit reached",
   "ultra.stop.tokens": "token budget used up",

@@ -24,6 +24,9 @@ Versione per il primo invio al Microsoft Store.
 - L'avviso "modello piccolo" resta visibile anche con la finestra stretta; il messaggio di benvenuto non copre più la conferma di Conoscenza Ultra; chiudere un errore riporta il focus al messaggio.
 - Titoli di chat e nomi di modelli troppo lunghi mostrano il testo intero al passaggio del mouse; gli indirizzi lunghi nel pannello di Conoscenza Ultra vanno a capo.
 - Un file importato con contatori delle mini-app non validi non blocca più la lezione.
+- Conoscenza Ultra: un report tagliato al limite di lunghezza viene segnalato come interrotto; se il modello non riesce a indicare cosa manca ancora, la ricerca si ferma dicendolo invece di dichiararsi completa.
+- Un server compatibile OpenAI che non supporta lo streaming dà un errore chiaro invece di "errore di rete".
+- Se la scelta del modello di una chat non si salva, il menu torna al modello in uso.
 - Se il SearXNG integrato manca dall'installazione, l'errore lo dice (prima: "nessun motore configurato").
 - Pacchetto Store: versione minima Windows 10 1809.
 - Testi: "Passo successivo" (era "Prosegui l'analisi"), "Models per phase".

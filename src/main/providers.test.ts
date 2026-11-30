@@ -455,6 +455,14 @@ describe('openai-compatible: a stream cut off (QA 2026-11-23)', () => {
     await expect(collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).rejects.toMatchObject({ code: 'request' })
   })
 
+  it('a server that ignores stream: true and answers with one JSON body is a bad response, not a dropped connection', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }))
+    }
+    await expect(collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).rejects.toMatchObject({ code: 'badResponse' })
+  })
+
   it('a finish reason without [DONE] is a complete answer', async () => {
     handler = (_req, res) => events(res, [delta('ok'), { choices: [{ delta: {}, finish_reason: 'stop' }] }])
     expect(await collect(openai().stream(chat, { model: 'm', maxTokens: 10 }))).toBe('ok')

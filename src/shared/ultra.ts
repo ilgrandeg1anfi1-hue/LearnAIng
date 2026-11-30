@@ -8,8 +8,8 @@ export type UltraLimits = { iterations: number; sources: number; tokens: number;
 export type Used = { tokens: number; micros: number; ms: number; calls: number }
 /** USD per million tokens of the dearest model a run may use; null = some candidate has no known price. */
 export type Price = { in: number; out: number }
-export type StopReason = 'complete' | 'iterations' | 'sources' | 'tokens' | 'cost' | 'time'
-export const stopReasons: readonly StopReason[] = ['complete', 'iterations', 'sources', 'tokens', 'cost', 'time']
+export type StopReason = 'complete' | 'plan' | 'iterations' | 'sources' | 'tokens' | 'cost' | 'time'
+export const stopReasons: readonly StopReason[] = ['complete', 'plan', 'iterations', 'sources', 'tokens', 'cost', 'time']
 export type UltraStage = 'gaps' | 'search' | 'read' | 'extract' | 'report' | 'verify'
 export type UltraStatus = 'running' | 'interrupted' | 'done' | 'cancelled' | 'failed'
 /** What the panel shows of a run, live (`ultra:progress`) or from the database. `iteration`: the one at work, 1-based. */

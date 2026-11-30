@@ -53,6 +53,8 @@ type Options = {
   retry?: boolean
   /** Characters of filler in every report: a long report leaves little budget for the next iteration. */
   reportPad?: number
+  /** Every plan after the first is prose instead of JSON: a model that cannot say what is still missing. */
+  planFails?: boolean
   /** Milliseconds between two chunks of a reply. */
   delay?: number
   /** Hidden thinking tokens billed per call on top of the text, reported after each reply like Gemini does. */
@@ -84,11 +86,13 @@ function fake(o: Options = {}) {
   const kindOf = (system: string) =>
     system.includes('iterative web research') ? 'gaps' : system.includes('You extract facts') ? 'extract' : system.includes('You write a research report') ? 'report' : system.includes('You check a research report') ? 'verify' : 'other'
 
+  let plans = 0
   const reply = (kind: string, user: string) => {
     if (kind === 'gaps') {
       const searches = /<searches>\n([\s\S]*?)\n?<\/searches>/.exec(user)?.[1] ?? ''
       const ran = searches.split('\n').filter((l) => l.startsWith('- ')).length
       const round = ran === 0 ? 0 : ran <= 2 ? 1 : 2
+      if (o.planFails && plans++ > 0) return 'Non saprei cosa manca.' // its retry too
       return JSON.stringify({ gaps: ROUNDS[round] })
     }
     if (kind === 'extract') return JSON.stringify({ relevant: true, facts: [/<page[^>]*>\n([^\n]*)/.exec(user)?.[1] ?? ''] })
@@ -164,6 +168,14 @@ function fake(o: Options = {}) {
 }
 
 describe('ultra: the loop', () => {
+  it('does not call a run complete when the model cannot say what is still missing', async () => {
+    const f = fake({ planFails: true })
+    const r = await ultra('Perché le api sono importanti?', LIMITS, f.deps)
+    expect(r.stop).toBe('plan')
+    expect(r.answer).toContain('Le api impollinano') // the report of the first iteration is kept
+    expect(f.checkpoints.map((c) => c.iteration)).toEqual([1])
+  })
+
   it('iterates gaps → search → read → report → check until nothing is missing, checkpointing every iteration', async () => {
     const f = fake()
     const r = await ultra('Perché le api sono importanti?', LIMITS, f.deps)
@@ -276,6 +288,14 @@ describe('ultra: budgets with a fake provider', () => {
     const r = await ultra('Perché le api sono importanti?', { ...LIMITS, iterations: 1 }, f.deps)
     expect(r.stop).toBe('iterations')
     expect(r.answer.length).toBeLessThanOrEqual(OUT.report * CHARS_PER_TOKEN + 300)
+  })
+
+  it('flags a report it had to cut at its own cap (a provider writing past max_tokens) as truncated', async () => {
+    // A provider stopping at max_tokens reports it itself (onTruncated, index.ts); one that does not is cut here.
+    const f = fake({ endless: true, greedy: true })
+    const r = await ultra('Perché le api sono importanti?', { ...LIMITS, iterations: 1 }, f.deps)
+    expect(r.answer.length).toBeLessThanOrEqual(OUT.report * CHARS_PER_TOKEN + 300)
+    expect(r.truncated).toBe(true)
   })
 
   it('stops at the time limit, also in the middle of a call, and starts nothing after it', async () => {

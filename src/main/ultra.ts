@@ -105,7 +105,10 @@ export type UltraResult = {
   used: Used
 }
 
-/** A budget ran out: the run ends with what its last iteration produced. `partial`: what the cut-off call had written. */
+/**
+ * A budget ran out (or, `plan`, the model gave no usable gap analysis): the run ends with what its last iteration
+ * produced. `partial`: what the cut-off call had written.
+ */
 export class BudgetStop extends Error {
   constructor(
     readonly reason: StopReason,
@@ -269,8 +272,8 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     if (timeUp()) throw new BudgetStop('time')
   }
 
-  /** One metered model call; `cap`: its own output limit. */
-  const ask = async (phase: Phase, messages: ChatMessage[], cap: number, stream = false): Promise<string> => {
+  /** One metered model call; `cap`: its own output limit, `onCut` told when the reply was stopped there. */
+  const ask = async (phase: Phase, messages: ChatMessage[], cap: number, stream = false, onCut?: () => void): Promise<string> => {
     check()
     const input = messages.reduce((n, m) => n + tokensIn(m.content), 0)
     const call = new AbortController()
@@ -316,7 +319,10 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
         }
       })
     } catch (e) {
-      if (call.signal.reason === CUT && !deps.signal.aborted) return reply
+      if (call.signal.reason === CUT && !deps.signal.aborted) {
+        onCut?.()
+        return reply
+      }
       if (call.signal.aborted && !deps.signal.aborted) throw call.signal.reason
       const stop = stopOf(e)
       if (stop) throw new BudgetStop(stop.reason, reply)
@@ -355,6 +361,8 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     const unverified = w.evidence?.claims.filter((c) => !c.verified).map((c) => c.text) ?? []
     const plan = await askJson(json(OUT.gaps), 'plan', gapsMessages(question, w, unverified, first ? history : []), (v) => toGaps(v, QUERIES, w.queries))
     if (first && plan?.standalone) w.topic = plan.standalone
+    // No valid analysis is not "no gaps": the run ends with its report, but says why it stopped.
+    if (!plan && !first) throw new BudgetStop('plan')
     let gaps = plan?.gaps ?? []
     if (!gaps.length) {
       if (!first) return false
@@ -416,8 +424,9 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     show(w, 'report')
     const conflicts = w.evidence?.conflicts.filter((c) => c.verified).map((c) => c.note) ?? []
     let report
+    let cut = false
     try {
-      report = splitReport(await ask('synthesize', reportMessages(question, w.sources, conflicts, history), OUT.report, true))
+      report = splitReport(await ask('synthesize', reportMessages(question, w.sources, conflicts, history), OUT.report, true, () => (cut = true)))
     } catch (e) {
       const stop = stopOf(e)
       // Cut off by a budget: a first report keeps what was written; a later one leaves the previous report in place.
@@ -433,7 +442,7 @@ export async function ultra(question: string, limits: UltraLimits, deps: UltraDe
     }
     w.report = report.answer
     w.analysis = report.analysis ?? null
-    w.truncated = false
+    w.truncated = cut
 
     show(w, 'verify')
     // Facts are the model's words: the verifier gets the lines of each page sharing most with them (as in deep mode).

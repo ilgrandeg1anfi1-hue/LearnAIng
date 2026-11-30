@@ -45,13 +45,23 @@ Sessione autonoma: completare, verificare e preparare l'invio allo Store. Sei ag
 - Lezioni: in Automatica un piano non valido dava solo un errore → spiegazione normale con avviso (E2E); contatori delle mini-app da un import non validi → niente `RangeError` (unit test).
 - UI: finestra vuota se le impostazioni non si caricano; messaggi della chat precedente sotto il titolo di un'altra dopo un errore; avviso "modello piccolo" nascosto sotto 760 px; focus perso chiudendo l'errore; benvenuto sovrapposto alla conferma di Conoscenza Ultra (trovato negli screenshot, E2E in `ultra.spec.ts`); tooltip su titoli e modelli troncati; URL lunghi in Ultra; colori fuori tema; "Prosegui l'analisi" → "Passo successivo", "Models per phase".
 - SearXNG integrato mancante in un'app installata: messaggio che indica la causa invece di "nessun motore configurato".
+- Conoscenza Ultra: report tagliato dal proprio tetto di output (provider che scrive oltre `max_tokens`) ora `truncated`; un'analisi delle lacune non valida dopo la prima iterazione chiude con il nuovo motivo `plan` ("il modello non è riuscito a indicare cosa manca ancora") invece di `complete` (unit test, rossi senza correzione).
+- Provider: un server che ignora `stream: true` e risponde con un JSON unico → `badResponse` (prima `network`, "connessione caduta") (unit test).
+- Menu del modello della chat riportato al valore salvato se il salvataggio fallisce.
 - MSIX: `MinVersion` 10.0.17763.0 (Windows 10 1809, minimo dello Store per MSIX) e `MaxVersionTested` 10.0.26100.0 al posto del default 10.0.14316 di electron-builder.
 
 **Prova dal vivo** (`e2e/ollama-live.local.spec.ts`, Ollama `qwen2.5:0.5b` + SearXNG integrato, web reale): "Cerca server locali" trova Ollama, il modello si attiva e passa la verifica, la Chat risponde in streaming, la Ricerca trova 4 fonti reali (Wikipedia it/en, Britannica…). Il testo delle risposte del modello da 0,5B è sbagliato e ripete la risposta precedente: limite del modello (l'app avvisa che è piccolo), non verificato con un modello grande.
 
-**Non corretti (aperti)**: Ultra: report tagliato dal tetto di output non segnato come troncato; analisi delle lacune non valida chiude come `complete`; verifica: una citazione di 12 caratteri basta (soglia, vedi B-3); pagine indicate dall'utente soggette al limite per sito; debounce del salvataggio delle mini-app; `.pyd` non firmati del bundle (SAC li ha accettati su questo PC); il test MSIX in CI non esercita SearXNG.
+**Verifica finale** (codice di `v1.1.0`): `npm run lint` verde, `npm test` 607/607, `npm run test:e2e` 60 passati, 7 saltati (prove locali `*.local.spec.ts` e test dell'exe), 0 falliti; `dist:store` e `dist:local` verdi. Manifest dell'appx: `Version="1.1.0.0"`, `MinVersion="10.0.17763.0"`, `MaxVersionTested="10.0.26100.0"`, solo `runFullTrust`, `app/resources/searxng/python/python.exe` presente.
+- `dist/learnaing-1.1.0-store.appx` (205 855 572 byte, non firmato: lo firma lo Store) SHA256 `1b6bec8c4ba22a0d7b290cd829146a2dc5af15950fd666d6ecab37ec4e7d6608`
+- `dist/learnaing-1.1.0-portable.exe` (199 014 251 byte, non firmato) SHA256 `864b0c0d8911eaff595fb1a073c53868e9fd5e3110310cdb1d2e196dcfe45fc6`
+- Non costruiti in locale: setup NSIS (Smart App Control; lo fa `release.yml` in CI). Non provati: installazione dell'appx (serve un certificato di test e i diritti di amministratore), avvio del portable costruito.
 
-## Audit di sicurezza autonomo (2026-11-29, branch `fase8`, non committato)
+**Rilievi respinti dopo verifica**: salvataggio delle mini-app "con debounce" (è un throttle con salvataggio all'uscita, `Lesson.tsx`).
+
+**Non corretti (aperti)**: verifica: una citazione di 12 caratteri basta (soglia, vedi B-3); pagine indicate dall'utente soggette al limite per sito; debounce del salvataggio delle mini-app; `.pyd` non firmati del bundle (SAC li ha accettati su questo PC); il test MSIX in CI non esercita SearXNG.
+
+## Audit di sicurezza autonomo (2026-11-29, branch `fase8`, committato il 2026-11-30 in `5857d68`)
 Ripresi i rilievi ancora aperti di `docs/FINAL_SECURITY_AUDIT.md` (MEDIA-1/2/3 e B-1 erano già corretti) e rivisto il codice scritto dopo quell'audit (SearXNG integrato, adapter Gemini, migrazione 15): nessun problema nuovo nel codice di confine. Le modifiche di questa sessione sono separate da quelle Gemini già presenti nell'albero (diff iniziale salvato fuori dal repo).
 
 **Corretti** (ognuno con un test che fallisce senza la correzione, verificato per mutazione dove indicato):
@@ -65,7 +75,7 @@ Ripresi i rilievi ancora aperti di `docs/FINAL_SECURITY_AUDIT.md` (MEDIA-1/2/3 e
 
 **Restano aperti** (bassi, non toccati): B-3/B-4 (significato di "Verificata"), B-6 (regex quadratiche sul Markdown), B-8, B-12/B-13 (delimitazione dei prompt), B-14, B-15 (tetto di dimensione all'import), B-17 (attestazione in CI), B-18 (modo del hook: cambierebbe l'indice git), B-19, B-20 (minimatch, solo build), B-21, B-22. SearXNG riceve tutto l'ambiente del processo (`...process.env`): stesso utente, nessun guadagno reale nel restringerlo, solo annotato.
 
-## Provider Google Gemini (2026-11-26, ADR 022, branch `fase8`, non committato)
+## Provider Google Gemini (2026-11-26, ADR 022, branch `fase8`, committato il 2026-11-30 in `5857d68`)
 Gemini integrato come terzo protocollo nativo (`gemini` in `src/main/providers.ts`), non tramite l'endpoint compatibile OpenAI. Riferimento: documentazione ufficiale letta il 2026-11-26 (generateContent/streamGenerateContent, models.list, errori, thinking, prezzi).
 
 **Fatto**:
@@ -84,7 +94,7 @@ Gemini integrato come terzo protocollo nativo (`gemini` in `src/main/providers.t
 - Regressione: `npm run lint` verde; `npm test` **596 passati**; `npm run test:e2e` **58 passati, 5 saltati, 0 falliti**.
 - **Gemini reale non verificato**: nessuna chiave disponibile in questa sessione. Prova pronta: `e2e/gemini-live.local.spec.ts` (elenco modelli, verifica, chat in streaming, Ricerca profonda sul web reale con il SearXNG integrato, Ultra di un'iterazione, token fatturati dall'adapter contro la stima). Da lanciare in un proprio terminale: `npm run searxng; npm run build; $env:GEMINI_API_KEY='…'; npx playwright test gemini-live` (la chiave non viene stampata; la cartella dati di prova viene cancellata).
 
-## Completamento e QA finale (2026-11-26, branch `fase8`, non committato)
+## Completamento e QA finale (2026-11-26, branch `fase8`, committato il 2026-11-30 in `5857d68`)
 Verifica dello stato reale rispetto ai documenti, correzioni con test di regressione, QA indipendente (8 agenti Haiku in sola lettura, ogni rilievo riverificato sul codice prima di correggerlo). Decisione dell'utente del 2026-11-26: resta l'ADR 021 (SearXNG integrato con Python embeddable), niente Docker. Report: `docs/QA_FINALE_2026-11-26.md`.
 
 **Verificato senza difetti**: nessun doppio conteggio di token o costi (ripresa, ritentativi, streaming, riserve rilasciate); numerazione delle iterazioni alla ripresa; chiavi i18n complete in it/en; flag di attesa azzerati in ogni esito.
@@ -103,7 +113,7 @@ Verifica dello stato reale rispetto ai documenti, correzioni con test di regress
 
 **Non fatto (deciso o da decidere)**: vedi "Problemi aperti" e il report.
 
-## SearXNG integrato (2026-11-24, ADR 021, branch `fase8`, non committato)
+## SearXNG integrato (2026-11-24, ADR 021, branch `fase8`, committato il 2026-11-30 in `5857d68`)
 Richiesta dell'utente: ricerca web funzionante su un Windows pulito, senza Docker, WSL, Python, Brave né passaggi manuali. Prima di questa modifica, l'indirizzo precompilato `127.0.0.1:8888` dava `ECONNREFUSED` su ogni PC senza un SearXNG avviato a mano.
 
 **Cosa è stato fatto**
@@ -459,7 +469,7 @@ Solo correzioni, nessuna funzione nuova né cambio di architettura. Fonti: `QA_R
 
 ## Prossimi passi
 - Prova dal vivo di Gemini con una chiave reale (mai in CI): `e2e/gemini-live.local.spec.ts` (comando sopra, sezione "Provider Google Gemini"); poi Ultra con prezzi inseriti a mano, spesa confrontata con la pagina di utilizzo di Google AI Studio, e controllo della riscrittura delle query dei documenti (100 token) con i modelli che ragionano.
-- Da decidere con l'utente: commit su `fase8` del lavoro non committato (SearXNG integrato + correzioni del 2026-11-26); push del branch e, solo su conferma, del tag `v1.0.0` (pubblica la release).
+- **Invio allo Store 1.1.0** (solo il proprietario dell'account): passi in `docs/store/LISTING.md` → "Passi per l'invio". Prima: push di `fase8` e merge in `main` (URL della privacy), su conferma dell'utente. Tag `v1.0.0` e `v1.1.0` solo locali: pushare un tag avvia `release.yml` (release pubblica su GitHub).
 - Problemi aperti della QA Fase 7.5 (`docs/QA_REPORT.md`, sezione 6): ritarare gli intenti di `task.ts` durante la prova dal vivo della Fase 4.5 (#70, #80, #86, #92 chiusi).
 - Prova dal vivo della Fase 7 con un modello grande: qualità e correttezza delle mini-app generate, quante falliscono, tempo di generazione, adattività su più lezioni.
 - Prova dal vivo della Fase 6 con un modello grande e prezzi impostati: qualità delle lacune e delle query, spesa reale rispetto al contatore, quante iterazioni servono di solito, tempo per iterazione.

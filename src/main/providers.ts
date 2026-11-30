@@ -287,6 +287,8 @@ async function readText(c: Connection, res: Response, max: number): Promise<stri
  */
 async function* sse(c: Connection, res: Response): AsyncGenerator<string> {
   if (!res.body) throw fail(c, 'badResponse', 'empty body')
+  // A server that ignores stream: true sends one JSON body: that is not a dropped connection, and retrying will not help.
+  if (res.headers.get('content-type')?.includes('application/json')) throw fail(c, 'badResponse', 'a JSON body instead of a stream (streaming not supported)')
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
