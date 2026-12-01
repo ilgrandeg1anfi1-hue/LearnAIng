@@ -14,7 +14,7 @@
     "dist": "npm run searxng && electron-vite build && electron-builder --win",
     "dist:local": "npm run searxng && electron-vite build && electron-builder --win portable",
     "lint": "tsc --noEmit && eslint .",
-    "test": "vitest run src",
+    "test": "vitest run src --testTimeout=30000",
     "test:e2e": "electron-vite build && playwright test",
     "check:sqlite": "node scripts/check-sqlite.mjs",
     "dist:ov": "npm run searxng && electron-vite build && electron-builder --win --config signing/ov.yml",

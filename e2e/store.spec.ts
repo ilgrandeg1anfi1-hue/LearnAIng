@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import it from '../src/shared/locales/it.json'
 import pkg from '../package.json'
+import { addMockProvider, startMockProvider } from './mock-provider'
 
 // The Store package (MSIX) installed for real: Add-AppxPackage → start with package identity → uninstall.
 // CI only (.github/workflows/msix.yml): the package must be signed with a certificate the machine trusts.
@@ -62,6 +63,11 @@ public static class AppActivation {
 
 const errors: string[] = []
 
+// A fresh profile has no model: without one, Enter sends nothing (QA #92). The fake listens on 127.0.0.1, allowed as a local server.
+let mock: Awaited<ReturnType<typeof startMockProvider>>
+test.beforeAll(async () => (mock = await startMockProvider()))
+test.afterAll(() => mock?.close())
+
 // The fuses disable --inspect, needed by _electron.launch: drive the window over CDP instead.
 async function launch(aumid: string, logFile: string) {
   activate(aumid, `--remote-debugging-port=${PORT} --lang=it-IT --enable-logging=file --log-file="${logFile}"`)
@@ -109,6 +115,7 @@ test('the Store package installs, runs with package identity, keeps its data acr
   for (const p of processes) expect(p.toLowerCase().startsWith(appx.InstallLocation.toLowerCase() + '\\'), p).toBe(true)
   await expect(win).toHaveTitle('LearnAIng')
   await expect(win.locator('.version')).toHaveText(`v${pkg.version}`)
+  await addMockProvider(win, mock.url)
   const box = win.getByRole('textbox', { name: it['composer.label'] })
   await box.fill(question)
   await box.press('Enter')
