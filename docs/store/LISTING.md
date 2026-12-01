@@ -11,31 +11,33 @@ Aggiornare questa tabella a ogni passo in Partner Center.
 |---|---|
 | Identità del pacchetto | `ginafi.LearnAIng`, publisher `CN=BB687092-540B-4E7F-80F7-703E81CC06CA`, nome visualizzato `ginafi` (`signing/store.yml`) |
 | Store ID / link | da leggere in Partner Center → LearnAIng → Gestione prodotto → Identità del prodotto (non accessibile dalle sessioni automatiche) |
-| Pacchetto pronto | `dist/learnaing-1.1.0-store.appx`, versione `1.1.0.0`, x64, Windows 10 1809+, 205 855 670 byte, SHA256 `ea85a06cdac6b302571ac2ac453daa84e0f7abaf1882b28fc79da82d5bc8cab9`, tag `v1.1.0` (costruito il 2026-11-30) |
-| Invio | **non creato** (2026-11-30): la sessione autonoma non aveva accesso a Partner Center (nessun browser automatizzabile, nessuna credenziale dell'API di invio) |
+| Pacchetto pronto | `dist/learnaing-1.1.1-store.appx`, versione `1.1.1.0`, x64, Windows 10 1809+, 205 855 666 byte, SHA256 `2f495ccc8868efffd975659c67d79c222432c0e3fbe3737efbd13f984b07b987`, tag `v1.1.1` (costruito il 2026-12-01) |
+| Prova del pacchetto in CI | installazione reale, avvio con l'identità dello Store, dati conservati al riavvio, disinstallazione: verde il 2026-12-01 (workflow `Store package`, branch `verify/store-msix`) |
+| Informativa privacy pubblica | aggiornata il 2026-12-01: `main` contiene la versione con Gemini e SearXNG integrato |
+| Invio | **non creato** (2026-12-01): le sessioni di Claude non hanno accesso a Partner Center (nessun browser automatizzabile, nessuna credenziale dell'API di invio) |
 | Certificazione | — |
 | Feedback Microsoft | — |
 
 Bloccanti, tutti del proprietario dell'account:
-1. **Informativa privacy pubblica e aggiornata**: l'URL punta a `main`, che ha ancora la versione del 20/11 (senza Gemini né SearXNG integrato). Serve `git push` del branch di rilascio e il merge in `main` (azione verso l'esterno: non fatta senza conferma).
+1. ~~Informativa privacy pubblica e aggiornata~~: fatto il 2026-12-01 (`fase8` unito in `main`).
 2. **Partner Center**: accesso con l'account sviluppatore, poi i passi sotto.
 3. **Classificazione IARC** e **dichiarazioni**: sono dichiarazioni legali del titolare (fatti utili sotto).
 4. **Prezzo e mercati**: decisione del titolare (suggerito: gratuito, tutti i mercati).
 
 ## Passi per l'invio (solo il proprietario dell'account)
-1. Rendi pubblica l'informativa aggiornata: `git push origin fase8` e unisci in `main` (l'URL della privacy punta a `main/PRIVACY.md`; oggi `main` ha la versione del 20/11, senza Gemini né SearXNG).
+1. ~~Rendi pubblica l'informativa aggiornata~~: fatto il 2026-12-01.
 2. Partner Center → App e giochi → LearnAIng → **Avvia l'invio**.
 3. **Prezzi e disponibilità**: mercati, prezzo (suggerito: gratuito), visibilità.
 4. **Proprietà**: categoria, URL privacy, sito, supporto (sotto).
 5. **Classificazioni per età**: questionario IARC (sotto i fatti utili; le risposte sono una tua dichiarazione).
-6. **Pacchetti**: carica `dist/learnaing-1.1.0-store.appx` e attendi "Convalidato".
+6. **Pacchetti**: carica `dist/learnaing-1.1.1-store.appx` e attendi "Convalidato".
 7. **Elenchi dello Store**: italiano e inglese, testi e screenshot sotto; in "Logo dello Store" l'icona 300×300 (e, facoltativi, poster e box art) da `docs/store/art/`.
 8. **Opzioni di invio**: giustificazione di `runFullTrust` e note per la certificazione (sotto); indica l'uso di AI generativa se il modulo lo chiede.
 9. **Invia per la certificazione**.
 
 ## Proprietà
 - **Categoria**: Istruzione (Education). Alternativa: Produttività.
-- **URL dell'informativa sulla privacy**: `https://github.com/ilgrandeg1anfi1-hue/LearnAIng/blob/main/PRIVACY.md` (obbligatoria: l'app invia dati ai provider AI e ai motori di ricerca scelti dall'utente). **Il file su `main` deve essere quello aggiornato**: oggi `main` ha una versione vecchia, va unito/pushato il branch di rilascio prima dell'invio.
+- **URL dell'informativa sulla privacy**: `https://github.com/ilgrandeg1anfi1-hue/LearnAIng/blob/main/PRIVACY.md` (obbligatoria: l'app invia dati ai provider AI e ai motori di ricerca scelti dall'utente). Su `main` c'è la versione aggiornata (2026-12-01).
 - **Sito web**: `https://github.com/ilgrandeg1anfi1-hue/LearnAIng`
 - **Contatto per il supporto**: `https://github.com/ilgrandeg1anfi1-hue/LearnAIng/issues`
 - **Requisiti di sistema**: Windows 10 versione 1809 o successiva, x64. Connessione Internet per i provider cloud e la ricerca web (i modelli locali come Ollama funzionano anche senza).

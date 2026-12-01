@@ -4,6 +4,14 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [Sem
 
 ## [Non rilasciato]
 
+## [1.1.1] - 2026-12-01
+Stessa app della 1.1.0: correzioni del solo processo di build, emerse alla prima esecuzione della CI dopo la 0.1.0. La release 1.1.0 su GitHub non è mai stata pubblicata.
+
+### Corretto
+- CI: gli unit test di import e PDF superavano il timeout di 5 s sul runner Windows di GitHub (in locale 1-1,5 s): timeout a 30 s.
+- Test del pacchetto Store (`e2e/store.spec.ts`): configura un provider finto, perché senza un modello Invio non manda niente (QA #92).
+- `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m): usato solo dagli strumenti di build ed ESLint, non incluso nell'app.
+
 ## [1.1.0] - 2026-11-30
 Versione per il primo invio al Microsoft Store.
 

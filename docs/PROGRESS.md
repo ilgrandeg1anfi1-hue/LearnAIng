@@ -5,7 +5,7 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 ## Fase corrente
 **Nome app: LearnAIng** (rinominata il 2026-11-20 da "AI Research & Learning": appId `app.learnaing.desktop`, export `.learnaing`).
 
-**Rilascio 1.1.0 per il Microsoft Store: pronto, non inviato** (2026-11-30, branch `fase8`). Pacchetto `dist/learnaing-1.1.0-store.appx`, listing, screenshot, logo dello Store e **stato dell'invio** in `docs/store/LISTING.md`. L'invio richiede il proprietario dell'account: Partner Center non era raggiungibile dalla sessione autonoma (vedi "Preparazione dell'invio allo Store" sotto). Tag `v1.1.0` locale, non pushato.
+**Rilascio 1.1.1 per il Microsoft Store: pronto, non inviato** (2026-12-01, branch `fase8`, unito in `main`). Pacchetto `dist/learnaing-1.1.1-store.appx` provato in CI (installazione reale), listing, screenshot, logo e **stato dell'invio** in `docs/store/LISTING.md`. Manca solo Partner Center, che fa il proprietario dell'account (vedi "Pubblicazione su GitHub e CI" sotto). Tag `v1.1.1` pushato (release GitHub da `release.yml`).
 
 **Fase 8 — Dati e rilascio: completata** (2026-11-24, versione **1.0.0**, branch `fase8`, ADR 020). Export `.learnaing` con `VACUUM INTO` senza chiavi API; import con validazione di schema e versione e merge in transazione; modello per fase in Impostazioni (override per chat e per fase); radice della chiavetta USB per il portable; README utente IT/EN; `/security-review` e `/ponytail-audit` eseguiti e corretti. Verifica: vedi la sezione "Fase 8" sotto. Tag `v1.0.0` (locale, **non pushato**: il push del tag pubblica la release, solo dopo la conferma dell'utente).
 
@@ -32,6 +32,20 @@ Piano completo: `C:\Users\ilgra\.claude\plans\pasted-content-id-31c7-voglio-prog
 **Distribuzione firmata: Microsoft Store** (deciso il 2026-11-20 dopo il rifiuto di SignPath; ADR 006). Exe setup/portable su GitHub non firmati. Passi in "Firma del codice" → Microsoft Store. Identità Partner Center in `signing/store.yml`; installazione MSIX verificata in CI (vedi "Verifica pacchetto Microsoft Store"). **Prima dell'invio: versione ≥ 1.0.0** (vedi "Problemi aperti").
 
 **Bypass temporaneo firma (deciso il 2026-11-20, finché non arriva la firma):** in locale la verifica di fine fase usa `npm run dist:local` (solo exe portable) al posto di `npm run dist`, perché Smart App Control blocca il passo NSIS (electron-builder esegue l'installer non firmato per generare l'uninstaller → `spawn UNKNOWN`). Setup NSIS + portable restano costruiti in CI (`release.yml`, runner senza SAC). Quando arriva la firma: tornare a `npm run dist` in locale e togliere la nota da `CLAUDE.md`.
+
+## Pubblicazione su GitHub e CI (2026-12-01, branch `fase8`)
+Su conferma dell'utente: `fase8` pushato e unito in `main` (avanti veloce: l'informativa privacy pubblica ora è quella aggiornata), stesso commit su `verify/store-msix` per il test MSIX, tag `v1.1.0` pushato. Prima del push: gitleaks sui 51 commit non pushati, nessun segreto.
+
+**Prima CI dopo la 0.1.0: tutto rosso**, tre cause distinte, corrette:
+- Unit test: `backup.test.ts` (import rifiutati) e `docs.test.ts` (PDF) oltre i 5 s sul runner Windows (in locale 1-1,5 s; i test falliti cambiavano da un run all'altro). `npm test` con `--testTimeout=30000`.
+- Test MSIX (`e2e/store.spec.ts`): senza un modello Invio non manda niente (QA #92, già gestito in `portable.spec.ts` ma non qui) → provider finto.
+- `npm audit --audit-level=high`: `cross-spawn` 7.0.6 critico (GHSA-ghv9-86vm-4v8m, nuovo), solo strumenti di build ed ESLint → 7.1.2 con `npm audit fix` (senza `--force`). Restano 6 moderati di `minimatch` via electron-builder (B-20, solo build).
+
+La release `v1.1.0` è fallita senza pubblicare niente; su scelta dell'utente nuova versione **1.1.1** (stessa app, solo correzioni di build) invece di spostare il tag.
+
+**Verifica**: CI verde su `main` (lint, 608 unit test, E2E, audit); `Store package` verde: l'appx si installa, parte con l'identità dello Store, conserva i dati al riavvio e si disinstalla. In locale: `npm run lint` e `npm test` verdi, `npm run dist:store` → manifest `ginafi.LearnAIng` 1.1.1.0, `MinVersion` 10.0.17763.0, solo `runFullTrust`, nessun percorso locale in `out/main`.
+
+**Prossimi passi (proprietario dell'account)**: Partner Center, passi 2-9 di "Passi per l'invio" in `docs/store/LISTING.md`.
 
 ## Preparazione dell'invio allo Store (2026-11-30 sera, branch `fase8`)
 Sessione autonoma con l'obiettivo di pubblicare. **Invio non fatto**: in questa sessione non c'era nessuno strumento per usare un browser (né Claude in Chrome né computer use) e nessuna credenziale dell'API di invio di Partner Center (`msstore` non configurato). Nessuna azione verso l'esterno: niente push, niente tag remoti.
